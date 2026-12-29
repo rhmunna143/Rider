@@ -1,0 +1,107 @@
+@import "tailwindcss";
+
+:root {
+  --bg-base: #090d12;
+  --bg-surface: #111822;
+  --bg-elevated: #172130;
+  --border-subtle: rgba(148, 163, 184, 0.16);
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --accent-emerald: #10b981;
+  --accent-amber: #f59e0b;
+  --accent-crimson: #ef4444;
+  --target-size: 28px;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --target-size: 44px;
+  }
+}
+
+html {
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  scroll-padding-top: 4.5rem;
+}
+
+body {
+  background:
+    radial-gradient(ellipse 90% 55% at 50% -15%, rgba(16, 185, 129, 0.14), transparent 65%),
+    radial-gradient(ellipse 65% 40% at 90% 10%, rgba(245, 158, 11, 0.08), transparent 60%),
+    var(--bg-base);
+  color: var(--text-primary);
+  min-height: 100dvh;
+  overflow-wrap: break-word;
+}
+
+h1, h2, h3 {
+  text-wrap: balance;
+}
+
+p, li {
+  text-wrap: pretty;
+}
+
+/* Native modal dialog scroll containment per modern-web-guidance */
+dialog:modal {
+  overscroll-behavior: contain;
+  margin: auto;
+  max-width: min(36rem, calc(100vw - 2rem));
+  width: 100%;
+  border-radius: 1.25rem;
+  border: 1px solid var(--border-subtle);
+  background: #0f1723;
+  color: var(--text-primary);
+  padding: 0;
+  box-shadow: 0 28px 65px -20px rgba(0, 0, 0, 0.78);
+}
+
+dialog::backdrop {
+  background: rgba(2, 6, 12, 0.74);
+  backdrop-filter: blur(6px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Accessible touch target baseline */
+:where(button, select, input:not([type="checkbox"], [type="radio"]), nav a) {
+  min-block-size: var(--target-size);
+}
+
+/* Responsive table container */
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+  border-radius: 1rem;
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 34, 0.85);
+}
+
+.table-wrapper table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+}
+
+.table-wrapper thead th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: #131d2c;
+}
+
+/* Safe-area padding helper for mobile game canvas HUD */
+.safe-pad-top {
+  padding-top: max(0.75rem, env(safe-area-inset-top, 0px));
+}
+
+.safe-pad-bottom {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+
+.safe-pad-x {
+  padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
+}

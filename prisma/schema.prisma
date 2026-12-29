@@ -1,0 +1,189 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  USER
+  ADMIN
+  SUPERADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  BANNED
+}
+
+enum GameMode {
+  JOURNEY
+  TIME_TRIAL
+  RACE
+}
+
+enum Character {
+  MALE
+  FEMALE
+}
+
+enum RunStatus {
+  STARTED
+  FINISHED
+  QUIT
+  INVALIDATED
+}
+
+enum EventType {
+  SESSION_START
+  RUN_START
+  CRASH
+  RUN_FINISH
+  RUN_QUIT
+  SIGN_UP
+}
+
+enum TicketCategory {
+  BUG
+  FEEDBACK
+  FEATURE_REQUEST
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+enum EmailStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+model User {
+  id                String       @id @default(cuid())
+  clerkId           String?      @unique // cleared on deletion
+  email             String?      @unique // cleared on deletion
+  name              String?
+  role              Role         @default(USER)
+  status            UserStatus   @default(ACTIVE)
+  statusReason      String?
+  country           String?
+  region            String?
+  city              String?
+  homeDistrict      String? // chosen by the player
+  districtChangedAt DateTime?
+  character         Character    @default(MALE)
+  cameraPref        String?
+  deletedAt         DateTime?
+  runs              TrackScore[]
+  tickets           Ticket[]
+  auditLogs         AuditLog[]   @relation("ActorLogs")
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  @@index([role, status])
+  @@index([homeDistrict])
+  @@index([country, region, city])
+}
+
+model TrackScore {
+  id            String    @id @default(cuid()) // server-issued for live runs
+  clientRunId   String    @unique // prevents duplicate sync
+  userId        String?
+  guestId       String?
+  trackId       String
+  mode          GameMode  @default(JOURNEY)
+  character     Character
+  status        RunStatus @default(STARTED)
+  score         Int       @default(0)
+  distanceMeter Int       @default(0)
+  maxSpeedKmh   Int       @default(0)
+  nearMisses    Int       @default(0)
+  crashCount    Int       @default(0)
+  safeKm        Int       @default(0)
+  durationMs    Int       @default(0)
+  runLog        Json?
+  cameraUsed    String? // "helmet" | "chase" | "mixed"
+  inputUsed     String? // "keyboard" | "tilt" | "touch"
+  source        String    @default("live") // "live" | "guest_sync"
+  verified      Boolean   @default(false)
+  invalidReason String?
+  startedAt     DateTime  @default(now())
+  endedAt       DateTime?
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([trackId, mode, status, verified, score(sort: Desc), durationMs])
+  @@index([userId, startedAt(sort: Desc)])
+}
+
+model AnalyticsEvent {
+  eventId    String    @id // client-generated UUID, deduplicates retries
+  type       EventType
+  anonId     String
+  userId     String?
+  runId      String? // clientRunId
+  trackId    String?
+  atMeter    Int? // crash hotspots
+  props      Json? // input, camera, character, device
+  country    String?
+  region     String?
+  city       String?
+  occurredAt DateTime
+  receivedAt DateTime  @default(now())
+
+  @@index([type, occurredAt])
+  @@index([trackId, type, atMeter])
+  @@index([anonId, occurredAt])
+}
+
+model Ticket {
+  id          String         @id @default(cuid())
+  ticketCode  String         @unique // e.g. "TKT-1042"
+  userId      String?
+  senderName  String?
+  senderEmail String
+  category    TicketCategory
+  status      TicketStatus   @default(OPEN)
+  subject     String
+  message     String
+  metadata    Json?
+  replies     TicketReply[]
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([status, category, createdAt(sort: Desc)])
+}
+
+model TicketReply {
+  id          String      @id @default(cuid())
+  ticketId    String
+  adminId     String
+  body        String
+  emailStatus EmailStatus @default(PENDING)
+  createdAt   DateTime    @default(now())
+
+  ticket Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorId   String
+  targetId  String?
+  action    String // "USER_SUSPENDED", "USER_BANNED", "ROLE_CHANGED", "RUN_INVALIDATED", "USER_DELETED", "TICKET_REPLIED"
+  reason    String?
+  createdAt DateTime @default(now())
+
+  actor User @relation("ActorLogs", fields: [actorId], references: [id])
+
+  @@index([actorId, createdAt(sort: Desc)])
+}

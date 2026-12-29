@@ -1,0 +1,760 @@
+import * as THREE from 'three';
+import { GameAudio } from './audio';
+import { BikeCameraController } from './camera';
+import { createBikeRig, type BikeRig } from './characters';
+import { GameInputController } from './input';
+import { ROAD_HALF_WIDTH, RoadStreamer, type RoadSample } from './road';
+import {
+  MAX_SPEED_KMH,
+  SCORING,
+  getActiveComboState,
+  scoreRun,
+} from './scoring';
+import { TrafficManager } from './traffic';
+import type {
+  CameraMode,
+  ControlMode,
+  FpsBucket,
+  GamePhase,
+  GameSnapshot,
+  GraphicsPreset,
+  RiderCharacter,
+  RunLogEntry,
+  TrackManifest,
+} from './types';
+
+export interface EngineCallbacks {
+  onSnapshot: (snapshot: GameSnapshot) => void;
+  onCrash?: (atMeter: number, atMs: number) => void;
+  onFinish?: (summary: {
+    score: number;
+    distanceMeter: number;
+    durationMs: number;
+    maxSpeedKmh: number;
+    nearMisses: number;
+    crashCount: number;
+    safeKm: number;
+    runLog: RunLogEntry[];
+    cameraUsed: 'helmet' | 'chase' | 'mixed';
+    inputUsed: ControlMode;
+  }) => void;
+  onCameraChange?: (camera: CameraMode) => void;
+}
+
+export interface EngineOptions {
+  container: HTMLElement;
+  manifest: TrackManifest;
+  character: RiderCharacter;
+  cameraMode: CameraMode;
+  graphicsPreset: GraphicsPreset;
+  controlMode: ControlMode;
+  muted: boolean;
+  tiltCalibrationDeg?: number;
+  callbacks: EngineCallbacks;
+}
+
+const FIXED_DT = 1 / 60;
+const MAX_FRAME_DT = 0.05;
+const HUD_INTERVAL_MS = 80; // ~12.5 Hz updates outside React frame loop
+
+function computeFpsBucket(fps: number): FpsBucket {
+  if (fps < 25) return '<25';
+  if (fps < 45) return '25-44';
+  if (fps < 60) return '45-59';
+  return '60+';
+}
+
+function isWebGLAvailable(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const canvas = document.createElement('canvas');
+    return Boolean(
+      window.WebGLRenderingContext &&
+        (canvas.getContext('webgl2') || canvas.getContext('webgl')),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isMobileDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.innerWidth < 820 ||
+    'ontouchstart' in window ||
+    navigator.maxTouchPoints > 0
+  );
+}
+
+/**
+ * Core Ride 3D engine. Strictly owns requestAnimationFrame, fixed-timestep
+ * physics, collision detection, and Three.js disposal outside React renders.
+ */
+export class RideEngine {
+  private readonly container: HTMLElement;
+  private readonly manifest: TrackManifest;
+  private readonly callbacks: EngineCallbacks;
+  private readonly totalDistanceMeter: number;
+
+  private renderer: THREE.WebGLRenderer | null = null;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private road: RoadStreamer;
+  private traffic: TrafficManager;
+  private bike: BikeRig;
+  private cameraCtrl: BikeCameraController;
+  private input: GameInputController;
+  private audio: GameAudio;
+
+  private rafId: number | null = null;
+  private lastFrameTime = 0;
+  private accumulator = 0;
+  private lastHudPush = 0;
+  private disposed = false;
+
+  // Game state
+  private phase: GamePhase = 'idle';
+  private graphicsPreset: GraphicsPreset;
+  private character: RiderCharacter;
+  private distanceMeter = 0;
+  private laneX = -2.4; // start cleanly in LEFT lane (keep left!)
+  private speedMps = 0;
+  private maxSpeedKmh = 0;
+  private leanRad = 0;
+  private wheelAngle = 0;
+  private elapsedMs = 0;
+  private invulnerableUntilMs = 0;
+  private combo = 0;
+  private lastNearMissMs = -Infinity;
+  private runLog: RunLogEntry[] = [];
+  private cameraUsage = new Set<CameraMode>();
+  private lastInputMode: ControlMode;
+  private lastCheckpointLabel: string | null = null;
+  private checkpointBannerUntilMs = 0;
+  private seenCheckpoints = new Set<string>();
+  private bannerSeq = 0;
+  private recentBanner: GameSnapshot['recentBanner'] = null;
+  private bannerUntilMs = 0;
+
+  // FPS tracking
+  private fpsSamples: number[] = [];
+  private currentFps = 60;
+
+  private readonly tmpSample: RoadSample = {
+    position: new THREE.Vector3(),
+    forward: new THREE.Vector3(),
+    right: new THREE.Vector3(),
+    up: new THREE.Vector3(),
+    bank: 0,
+  };
+  private readonly resizeObserver: ResizeObserver | null = null;
+
+  constructor(options: EngineOptions) {
+    this.container = options.container;
+    this.manifest = options.manifest;
+    this.callbacks = options.callbacks;
+    this.graphicsPreset = options.graphicsPreset;
+    this.character = options.character;
+    this.lastInputMode = options.controlMode;
+    this.totalDistanceMeter = options.manifest.distanceKm * 1000;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0xdbeafe); // warm Bengal afternoon sky
+    this.scene.fog = new THREE.FogExp2(0xe0f2fe, 0.0022);
+
+    const width = Math.max(320, this.container.clientWidth || window.innerWidth);
+    const height = Math.max(240, this.container.clientHeight || window.innerHeight);
+    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.15, 720);
+
+    this.cameraCtrl = new BikeCameraController(options.cameraMode);
+    this.cameraUsage.add(options.cameraMode);
+
+    this.input = new GameInputController(
+      options.controlMode,
+      options.tiltCalibrationDeg ?? 0,
+      () => {
+        if (this.phase === 'playing') this.pause();
+        else if (this.phase === 'paused') this.resume();
+      },
+    );
+
+    this.audio = new GameAudio(options.muted);
+
+    // Lighting — golden-hour Bangladeshi highway warmth
+    const hemi = new THREE.HemisphereLight(0xfef9c3, 0x365314, 0.95);
+    this.scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight(0xfff7ed, 1.45);
+    sun.position.set(80, 120, 60);
+    sun.castShadow = options.graphicsPreset === 'high';
+    if (sun.castShadow) {
+      sun.shadow.mapSize.set(1024, 1024);
+      sun.shadow.camera.near = 10;
+      sun.shadow.camera.far = 260;
+    }
+    this.scene.add(sun);
+
+    this.road = new RoadStreamer(this.scene, this.manifest, this.graphicsPreset);
+    this.traffic = new TrafficManager(
+      this.scene,
+      this.road.spline,
+      this.totalDistanceMeter,
+      this.manifest.trafficDensity,
+    );
+    this.bike = createBikeRig(this.character);
+    this.bike.setCharacterVisibility(options.cameraMode === 'helmet');
+    this.scene.add(this.bike.root);
+
+    // Position initial frame nicely
+    this.road.update(0);
+    this.syncBikeTransform();
+
+    if (!isWebGLAvailable()) {
+      this.phase = 'error';
+      this.pushSnapshot('WebGL is unavailable on this browser/device.');
+      return;
+    }
+
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: this.graphicsPreset !== 'low',
+        powerPreference: 'high-performance',
+      });
+      this.applyRendererPreset();
+      this.renderer.setSize(width, height);
+      this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.05;
+      this.renderer.domElement.style.display = 'block';
+      this.renderer.domElement.style.width = '100%';
+      this.renderer.domElement.style.height = '100%';
+      this.renderer.domElement.setAttribute(
+        'aria-label',
+        '3D motorcycle highway canvas from Kushtia to Meherpur',
+      );
+      this.container.appendChild(this.renderer.domElement);
+    } catch {
+      this.phase = 'error';
+      this.pushSnapshot('Failed to create WebGL rendering context.');
+      return;
+    }
+
+    this.input.attach();
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.handleResize());
+      this.resizeObserver.observe(this.container);
+    }
+    window.addEventListener('resize', this.handleResize);
+
+    // Render initial preview scene right away
+    this.cameraCtrl.update(this.camera, {
+      dt: FIXED_DT,
+      elapsedSec: 0,
+      bikePos: this.bike.root.position,
+      roadForward: this.tmpSample.forward,
+      roadRight: this.tmpSample.right,
+      speedRatio: 0,
+      leanRad: 0,
+      steer: 0,
+    });
+    this.renderer.render(this.scene, this.camera);
+    this.pushSnapshot();
+  }
+
+  private applyRendererPreset(): void {
+    if (!this.renderer) return;
+    const rawDpr = window.devicePixelRatio || 1;
+    // Mobile pixel ratio strictly capped at 1.5 (PRD & DETAILS_PPLAN)
+    const maxDpr = isMobileDevice()
+      ? 1.5
+      : this.graphicsPreset === 'low'
+        ? 1.0
+        : this.graphicsPreset === 'balanced'
+          ? 1.5
+          : 2.0;
+    this.renderer.setPixelRatio(Math.min(rawDpr, maxDpr));
+    this.renderer.shadowMap.enabled = this.graphicsPreset === 'high';
+
+    const fogDensity =
+      this.graphicsPreset === 'low'
+        ? 0.0044
+        : this.graphicsPreset === 'balanced'
+          ? 0.0029
+          : 0.0021;
+    this.scene.fog = new THREE.FogExp2(0xe0f2fe, fogDensity);
+    this.road.setPreset(this.graphicsPreset);
+  }
+
+  private handleResize = (): void => {
+    if (!this.renderer || this.disposed) return;
+    const w = Math.max(320, this.container.clientWidth || window.innerWidth);
+    const h = Math.max(240, this.container.clientHeight || window.innerHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+    this.applyRendererPreset();
+  };
+
+  public start(): void {
+    if (this.phase === 'error' || this.disposed) return;
+    this.audio.unlock();
+    this.resetRunState();
+    this.phase = 'playing';
+    this.lastFrameTime = performance.now();
+    this.lastHudPush = 0;
+    this.showBanner('Keep left! Ride to Meherpur', 'info', 2800);
+    this.pushSnapshot();
+    this.loop(this.lastFrameTime);
+  }
+
+  public restart(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.start();
+  }
+
+  public pause(): void {
+    if (this.phase !== 'playing') return;
+    this.phase = 'paused';
+    this.audio.update(FIXED_DT, 0, 0, false);
+    this.pushSnapshot();
+  }
+
+  public resume(): void {
+    if (this.phase !== 'paused') return;
+    this.audio.unlock();
+    this.phase = 'playing';
+    this.lastFrameTime = performance.now();
+    this.pushSnapshot();
+    if (this.rafId === null) {
+      this.loop(this.lastFrameTime);
+    }
+  }
+
+  public setCharacter(character: RiderCharacter): void {
+    this.character = character;
+    this.bike.setCharacter(character);
+    this.bike.setCharacterVisibility(this.cameraCtrl.getMode() === 'helmet');
+  }
+
+  public setCameraMode(mode: CameraMode): void {
+    this.cameraCtrl.setMode(mode);
+    this.cameraUsage.add(mode);
+    this.bike.setCharacterVisibility(mode === 'helmet');
+    this.callbacks.onCameraChange?.(mode);
+    this.pushSnapshot();
+  }
+
+  public toggleCamera(): void {
+    const next = this.cameraCtrl.toggleMode();
+    this.cameraUsage.add(next);
+    this.bike.setCharacterVisibility(next === 'helmet');
+    this.callbacks.onCameraChange?.(next);
+    this.pushSnapshot();
+  }
+
+  public setGraphicsPreset(preset: GraphicsPreset): void {
+    this.graphicsPreset = preset;
+    this.applyRendererPreset();
+    this.road.update(this.distanceMeter);
+    this.pushSnapshot();
+  }
+
+  public setControlMode(mode: ControlMode): void {
+    this.input.setMode(mode);
+    this.lastInputMode = mode;
+    this.pushSnapshot();
+  }
+
+  public setMuted(muted: boolean): void {
+    this.audio.setMuted(muted);
+    this.pushSnapshot();
+  }
+
+  public calibrateTilt(): number {
+    const offset = this.input.calibrateTilt();
+    this.showBanner('Tilt calibrated', 'info', 1400);
+    return offset;
+  }
+
+  public setTouchInput(partial: {
+    steer?: number;
+    throttle?: number;
+    brake?: number;
+    horn?: boolean;
+  }): void {
+    this.input.setTouchState(partial);
+  }
+
+  public getCurrentRunLog(): RunLogEntry[] {
+    return [...this.runLog];
+  }
+
+  private resetRunState(): void {
+    this.distanceMeter = 0;
+    this.laneX = -2.4;
+    this.speedMps = 6; // slight rolling start
+    this.maxSpeedKmh = 0;
+    this.leanRad = 0;
+    this.wheelAngle = 0;
+    this.elapsedMs = 0;
+    this.invulnerableUntilMs = 0;
+    this.combo = 0;
+    this.lastNearMissMs = -Infinity;
+    this.runLog = [];
+    this.cameraUsage = new Set([this.cameraCtrl.getMode()]);
+    this.seenCheckpoints.clear();
+    this.lastCheckpointLabel = null;
+    this.checkpointBannerUntilMs = 0;
+    this.recentBanner = null;
+    this.bannerUntilMs = 0;
+    this.accumulator = 0;
+    this.cameraCtrl.reset();
+    this.traffic.reset();
+    this.road.update(0);
+    this.syncBikeTransform();
+  }
+
+  private showBanner(
+    text: string,
+    tone: 'good' | 'bad' | 'info',
+    durationMs: number,
+  ): void {
+    this.bannerSeq += 1;
+    this.recentBanner = { id: this.bannerSeq, text, tone };
+    this.bannerUntilMs = this.elapsedMs + durationMs;
+  }
+
+  private loop = (now: number): void => {
+    if (this.disposed || !this.renderer) return;
+    this.rafId = requestAnimationFrame(this.loop);
+
+    const rawDt = Math.min(MAX_FRAME_DT, Math.max(0.001, (now - this.lastFrameTime) / 1000));
+    this.lastFrameTime = now;
+
+    // Rolling FPS tracking
+    const instFps = 1 / rawDt;
+    this.fpsSamples.push(instFps);
+    if (this.fpsSamples.length > 30) this.fpsSamples.shift();
+    this.currentFps =
+      this.fpsSamples.reduce((a, b) => a + b, 0) / this.fpsSamples.length;
+
+    if (this.phase === 'playing') {
+      this.accumulator += rawDt;
+      while (this.accumulator >= FIXED_DT) {
+        this.stepPhysics(FIXED_DT);
+        this.accumulator -= FIXED_DT;
+      }
+    } else if (this.phase === 'finished') {
+      // Gentle coast-down camera orbit after crossing finish
+      this.speedMps = Math.max(0, this.speedMps - 8 * rawDt);
+      this.distanceMeter = Math.min(
+        this.totalDistanceMeter + 25,
+        this.distanceMeter + this.speedMps * rawDt,
+      );
+      this.syncBikeTransform();
+      this.cameraCtrl.update(this.camera, {
+        dt: rawDt,
+        elapsedSec: now / 1000,
+        bikePos: this.bike.root.position,
+        roadForward: this.tmpSample.forward,
+        roadRight: this.tmpSample.right,
+        speedRatio: this.speedMps / (MAX_SPEED_KMH / 3.6),
+        leanRad: 0,
+        steer: 0,
+      });
+      this.audio.update(rawDt, 0, 0, false);
+    }
+
+    this.renderer.render(this.scene, this.camera);
+
+    if (now - this.lastHudPush >= HUD_INTERVAL_MS) {
+      this.lastHudPush = now;
+      this.pushSnapshot();
+    }
+  };
+
+  private stepPhysics(dt: number): void {
+    const inp = this.input.read();
+    this.lastInputMode = inp.mode;
+
+    if (inp.cameraToggle) {
+      this.toggleCamera();
+    }
+
+    if (inp.horn) {
+      this.audio.playHorn();
+    }
+
+    this.elapsedMs += dt * 1000;
+
+    // Progressive cruise acceleration + player throttle/brake
+    const progressRatio = Math.min(1, this.distanceMeter / this.totalDistanceMeter);
+    const maxMps = (MAX_SPEED_KMH - 18 + progressRatio * 18) / 3.6;
+
+    const onShoulder = Math.abs(this.laneX) > ROAD_HALF_WIDTH - 0.15;
+    const baseAccel = onShoulder ? 5.2 : 11.8;
+    const drag = onShoulder ? 0.96 : 0.992;
+
+    if (inp.throttle > 0.05) {
+      this.speedMps += baseAccel * inp.throttle * dt;
+    } else if (inp.brake > 0.05) {
+      this.speedMps -= 21 * inp.brake * dt;
+    } else {
+      // Gentle coasting slowdown
+      this.speedMps *= Math.pow(drag, dt * 60);
+      this.speedMps -= 1.4 * dt;
+    }
+
+    this.speedMps = Math.max(0, Math.min(maxMps, this.speedMps));
+    const speedKmh = this.speedMps * 3.6;
+    if (speedKmh > this.maxSpeedKmh) this.maxSpeedKmh = speedKmh;
+
+    // Steering responsiveness scales nicely with speed
+    const steerAuthority = 4.2 + Math.min(5.2, this.speedMps * 0.22);
+    this.laneX += inp.steer * steerAuthority * dt;
+    const maxLane = ROAD_HALF_WIDTH + 1.35;
+    this.laneX = Math.max(-maxLane, Math.min(maxLane, this.laneX));
+
+    // Advance along road spline
+    this.distanceMeter += this.speedMps * dt;
+    this.wheelAngle += (this.speedMps / 0.32) * dt;
+
+    // Smooth motorcycle lean & handlebar animation
+    const targetLean = -inp.steer * (0.28 + Math.min(0.24, this.speedMps * 0.008));
+    this.leanRad += (targetLean - this.leanRad) * Math.min(1, dt * 10);
+
+    // Update road chunks & traffic
+    this.road.update(this.distanceMeter);
+    const invulnerable = this.elapsedMs < this.invulnerableUntilMs;
+
+    const trafficEvents = this.traffic.update(
+      dt,
+      this.distanceMeter,
+      this.laneX,
+      this.speedMps,
+      invulnerable,
+    );
+
+    // Update combo expiry
+    const comboState = getActiveComboState(
+      this.lastNearMissMs,
+      this.combo,
+      this.elapsedMs,
+    );
+    this.combo = comboState.combo;
+
+    if (trafficEvents.crashed) {
+      this.handleCrash();
+    } else if (trafficEvents.nearMissed) {
+      this.handleNearMiss();
+    }
+
+    // Checkpoints
+    for (const cp of this.manifest.checkpoints) {
+      if (
+        !this.seenCheckpoints.has(cp.id) &&
+        this.distanceMeter >= cp.atMeter
+      ) {
+        this.seenCheckpoints.add(cp.id);
+        this.lastCheckpointLabel = cp.label;
+        this.checkpointBannerUntilMs = this.elapsedMs + 3200;
+      }
+    }
+
+    // Visual bike updates
+    this.bike.tailLightMat.emissiveIntensity = inp.brake > 0.1 ? 3.2 : 0.7;
+    const blinkVisible = !invulnerable || Math.floor(this.elapsedMs / 95) % 2 === 0;
+    for (const mat of this.bike.blinkMaterials) {
+      mat.opacity = blinkVisible ? 1 : 0.45;
+      mat.transparent = !blinkVisible;
+    }
+
+    this.syncBikeTransform();
+
+    // Update camera
+    const speedRatio = Math.min(1, this.speedMps / (MAX_SPEED_KMH / 3.6));
+    this.cameraCtrl.update(this.camera, {
+      dt,
+      elapsedSec: this.elapsedMs / 1000,
+      bikePos: this.bike.root.position,
+      roadForward: this.tmpSample.forward,
+      roadRight: this.tmpSample.right,
+      speedRatio,
+      leanRad: this.leanRad,
+      steer: inp.steer,
+    });
+
+    // Update procedural audio
+    const rpmRatio = Math.min(1, ((speedKmh % 36) / 36) * 0.45 + speedRatio * 0.55);
+    this.audio.update(dt, rpmRatio, speedRatio, this.phase === 'playing');
+
+    // Finish line check
+    if (this.distanceMeter >= this.totalDistanceMeter) {
+      this.finishRun();
+    }
+  }
+
+  private handleCrash(): void {
+    this.runLog.push({
+      type: 'crash',
+      atMeter: Math.round(this.distanceMeter),
+      atMs: Math.round(this.elapsedMs),
+    });
+    this.combo = 0;
+    this.lastNearMissMs = -Infinity;
+    this.invulnerableUntilMs = this.elapsedMs + SCORING.INVULNERABILITY_MS;
+    // Recover from same place with brief slow-down, no crash limit
+    this.speedMps = Math.max(4, this.speedMps * 0.34);
+    this.cameraCtrl.addShake(0.85);
+    this.audio.playCrash();
+    this.showBanner('Crash! −500 medical, −300 repair', 'bad', 2400);
+    this.callbacks.onCrash?.(Math.round(this.distanceMeter), Math.round(this.elapsedMs));
+  }
+
+  private handleNearMiss(): void {
+    if (this.elapsedMs - this.lastNearMissMs <= SCORING.COMBO_WINDOW_MS) {
+      this.combo = Math.min(SCORING.MAX_COMBO, this.combo + 1);
+    } else {
+      this.combo = 1;
+    }
+    this.lastNearMissMs = this.elapsedMs;
+    this.runLog.push({
+      type: 'near_miss',
+      atMeter: Math.round(this.distanceMeter),
+      atMs: Math.round(this.elapsedMs),
+    });
+    const pts = SCORING.NEAR_MISS_BASE * this.combo;
+    this.audio.playNearMiss(this.combo);
+    this.showBanner(
+      this.combo > 1
+        ? `Near Miss! +${pts} (${this.combo}× combo)`
+        : `Near Miss! +${pts}`,
+      'good',
+      1500,
+    );
+  }
+
+  private finishRun(): void {
+    this.distanceMeter = this.totalDistanceMeter;
+    this.phase = 'finished';
+    this.audio.playFinish();
+    const result = scoreRun(this.runLog, this.totalDistanceMeter, true);
+    const cameraUsed: 'helmet' | 'chase' | 'mixed' =
+      this.cameraUsage.size > 1
+        ? 'mixed'
+        : this.cameraUsage.has('helmet')
+          ? 'helmet'
+          : 'chase';
+
+    this.pushSnapshot();
+    this.callbacks.onFinish?.({
+      score: result.score,
+      distanceMeter: this.totalDistanceMeter,
+      durationMs: Math.round(this.elapsedMs),
+      maxSpeedKmh: Math.round(this.maxSpeedKmh),
+      nearMisses: result.nearMisses,
+      crashCount: result.crashCount,
+      safeKm: result.safeKm,
+      runLog: [...this.runLog],
+      cameraUsed,
+      inputUsed: this.lastInputMode,
+    });
+  }
+
+  private syncBikeTransform(): void {
+    const s = this.road.spline.sampleInto(this.distanceMeter, this.tmpSample);
+    this.bike.root.position
+      .copy(s.position)
+      .addScaledVector(s.right, this.laneX);
+    // Motorcycle mesh faces -Z locally, so align -Z with forward tangent
+    const yaw = Math.atan2(-s.forward.x, -s.forward.z);
+    this.bike.root.rotation.set(0, yaw, 0);
+    this.bike.leanGroup.rotation.z = this.leanRad;
+    this.bike.frontWheel.rotation.x = -this.wheelAngle;
+    this.bike.rearWheel.rotation.x = -this.wheelAngle;
+    this.bike.handlebarGroup.rotation.y = this.leanRad * 0.45;
+  }
+
+  private pushSnapshot(errorMessage?: string): void {
+    const scored = scoreRun(
+      this.runLog,
+      Math.min(this.totalDistanceMeter, Math.round(this.distanceMeter)),
+      this.phase === 'finished',
+    );
+    const comboState = getActiveComboState(
+      this.lastNearMissMs,
+      this.combo,
+      this.elapsedMs,
+    );
+    const speedKmh = Math.round(this.speedMps * 3.6);
+    const speedRatio = Math.min(1, this.speedMps / (MAX_SPEED_KMH / 3.6));
+    const rpmRatio =
+      this.phase === 'playing'
+        ? Math.min(1, ((speedKmh % 36) / 36) * 0.45 + speedRatio * 0.55)
+        : 0;
+
+    const nextLm = this.manifest.landmarks.find(
+      (l) => l.atMeter > this.distanceMeter + 20,
+    );
+
+    const activeBanner =
+      this.recentBanner && this.elapsedMs <= this.bannerUntilMs
+        ? this.recentBanner
+        : null;
+
+    this.callbacks.onSnapshot({
+      phase: this.phase,
+      score: scored.score,
+      speedKmh,
+      rpmRatio,
+      distanceMeter: Math.min(this.totalDistanceMeter, Math.round(this.distanceMeter)),
+      totalDistanceMeter: this.totalDistanceMeter,
+      remainingMeter: Math.max(0, Math.round(this.totalDistanceMeter - this.distanceMeter)),
+      elapsedMs: Math.round(this.elapsedMs),
+      nearMisses: scored.nearMisses,
+      crashCount: scored.crashCount,
+      safeKm: scored.safeKm,
+      combo: comboState.combo,
+      comboRemainingMs: comboState.remainingMs,
+      invulnerable: this.elapsedMs < this.invulnerableUntilMs,
+      cameraMode: this.cameraCtrl.getMode(),
+      controlMode: this.input.getMode(),
+      tiltAngleDeg: this.input.getTiltAngleDeg(),
+      maxSpeedKmh: Math.round(this.maxSpeedKmh),
+      nextLandmarkLabel: nextLm?.label ?? null,
+      nextLandmarkDistance: nextLm ? Math.max(0, Math.round(nextLm.atMeter - this.distanceMeter)) : null,
+      recentBanner: activeBanner,
+      fpsBucket: computeFpsBucket(this.currentFps),
+      fps: Math.round(this.currentFps),
+      muted: this.audio.isMuted(),
+      errorMessage,
+      wrongWayWarning: this.laneX > 0.7 && speedKmh > 18,
+      checkpointLabel:
+        this.elapsedMs <= this.checkpointBannerUntilMs
+          ? this.lastCheckpointLabel
+          : null,
+    });
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    window.removeEventListener('resize', this.handleResize);
+    this.resizeObserver?.disconnect();
+    this.input.detach();
+    this.traffic.dispose();
+    this.road.dispose();
+    this.audio.dispose();
+    if (this.renderer) {
+      this.renderer.dispose();
+      this.renderer.domElement.remove();
+      this.renderer = null;
+    }
+  }
+}
