@@ -41,6 +41,34 @@ export type RiderCharacter = 'MALE' | 'FEMALE';
 export type CameraMode = 'helmet' | 'chase';
 export type GraphicsPreset = 'low' | 'balanced' | 'high';
 export type ControlMode = 'keyboard' | 'tilt' | 'touch';
+export type BodyKitId = 'street' | 'gp' | 'cafe';
+export type BikePaintId = 'crimson' | 'emerald' | 'sapphire' | 'gold';
+export type UnderglowColorId = 'off' | 'emerald' | 'cyan' | 'amber' | 'crimson' | 'violet';
+
+export interface BikeCustomization {
+  bodyKit: BodyKitId;
+  paint: BikePaintId;
+  underglow: UnderglowColorId;
+}
+
+export const BIKE_PAINTS: Record<BikePaintId, { label: string; hex: number; css: string }> = {
+  crimson: { label: 'Crimson', hex: 0xdc2626, css: '#dc2626' },
+  emerald: { label: 'Bengal Green', hex: 0x059669, css: '#059669' },
+  sapphire: { label: 'Sapphire', hex: 0x2563eb, css: '#2563eb' },
+  gold: { label: 'Solar Gold', hex: 0xd97706, css: '#d97706' },
+};
+
+export const UNDERGLOW_COLORS: Record<
+  UnderglowColorId,
+  { label: string; hex: number; css: string }
+> = {
+  off: { label: 'Off', hex: 0x000000, css: '#334155' },
+  emerald: { label: 'Emerald', hex: 0x10b981, css: '#10b981' },
+  cyan: { label: 'Cyan', hex: 0x06b6d4, css: '#06b6d4' },
+  amber: { label: 'Amber', hex: 0xf59e0b, css: '#f59e0b' },
+  crimson: { label: 'Crimson', hex: 0xef4444, css: '#ef4444' },
+  violet: { label: 'Violet', hex: 0xa855f7, css: '#a855f7' },
+};
 
 export interface NormalizedInput {
   steer: number; // -1 (left) to +1 (right)

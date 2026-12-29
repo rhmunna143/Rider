@@ -1,8 +1,12 @@
 import type {
+  BikeCustomization,
+  BikePaintId,
+  BodyKitId,
   CameraMode,
   GraphicsPreset,
   LocalRun,
   RiderCharacter,
+  UnderglowColorId,
 } from '@/game/types';
 
 const KEYS = {
@@ -15,6 +19,9 @@ const KEYS = {
   controlMode: 'ride:controlMode',
   tiltCalibration: 'ride:tiltCalibration',
   syncedIds: 'ride:syncedRunIds',
+  bodyKit: 'ride:bodyKit',
+  paint: 'ride:paint',
+  underglow: 'ride:underglow',
 } as const;
 
 export function generateUuid(): string {
@@ -117,6 +124,35 @@ export function getSavedTiltCalibration(): number {
 
 export function saveTiltCalibration(offsetDeg: number): void {
   safeSet(KEYS.tiltCalibration, String(offsetDeg));
+}
+
+export function getSavedBikeCustomization(): BikeCustomization {
+  const kitRaw = safeGet(KEYS.bodyKit);
+  const paintRaw = safeGet(KEYS.paint);
+  const glowRaw = safeGet(KEYS.underglow);
+
+  const bodyKit: BodyKitId =
+    kitRaw === 'gp' || kitRaw === 'cafe' ? kitRaw : 'street';
+  const paint: BikePaintId =
+    paintRaw === 'emerald' || paintRaw === 'sapphire' || paintRaw === 'gold'
+      ? paintRaw
+      : 'crimson';
+  const underglow: UnderglowColorId =
+    glowRaw === 'emerald' ||
+    glowRaw === 'cyan' ||
+    glowRaw === 'amber' ||
+    glowRaw === 'crimson' ||
+    glowRaw === 'violet'
+      ? glowRaw
+      : 'emerald';
+
+  return { bodyKit, paint, underglow };
+}
+
+export function saveBikeCustomization(custom: BikeCustomization): void {
+  safeSet(KEYS.bodyKit, custom.bodyKit);
+  safeSet(KEYS.paint, custom.paint);
+  safeSet(KEYS.underglow, custom.underglow);
 }
 
 export function getGuestRuns(): LocalRun[] {

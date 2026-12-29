@@ -11,7 +11,9 @@ import {
   scoreRun,
 } from './scoring';
 import { TrafficManager } from './traffic';
+import { createGoldenHourEnvironment } from './textures';
 import type {
+  BikeCustomization,
   CameraMode,
   ControlMode,
   FpsBucket,
@@ -45,6 +47,7 @@ export interface EngineOptions {
   container: HTMLElement;
   manifest: TrackManifest;
   character: RiderCharacter;
+  customization?: BikeCustomization;
   cameraMode: CameraMode;
   graphicsPreset: GraphicsPreset;
   controlMode: ControlMode;
@@ -99,6 +102,10 @@ export class RideEngine {
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene;
   private skyDome: THREE.Mesh;
+  private envHandle: { envMap: THREE.Texture; dispose: () => void } | null = null;
+  private speedStreaks: THREE.LineSegments;
+  private speedStreaksMat: THREE.LineBasicMaterial;
+  private streakOffsets: Array<{ x: number; y: number; z: number; len: number }> = [];
   private camera: THREE.PerspectiveCamera;
   private road: RoadStreamer;
   private traffic: TrafficManager;
@@ -121,7 +128,11 @@ export class RideEngine {
   private laneX = -2.4; // start cleanly in LEFT lane (keep left!)
   private speedMps = 0;
   private maxSpeedKmh = 0;
+  private prevSpeedMps = 0;
   private leanRad = 0;
+  private suspY = 0;
+  private suspVelY = 0;
+  private pitchRad = 0;
   private wheelAngle = 0;
   private elapsedMs = 0;
   private invulnerableUntilMs = 0;
@@ -246,9 +257,34 @@ export class RideEngine {
       this.totalDistanceMeter,
       this.manifest.trafficDensity,
     );
-    this.bike = createBikeRig(this.character);
+    this.bike = createBikeRig(this.character, options.customization);
     this.bike.setCharacterVisibility(options.cameraMode === 'helmet');
     this.scene.add(this.bike.root);
+
+    // 3D Speed Motion Blur Streaks (lightweight GPU-friendly radial velocity lines around camera)
+    const streakCount = 44;
+    const positions = new Float32Array(streakCount * 2 * 3);
+    for (let i = 0; i < streakCount; i += 1) {
+      const angle = (i / streakCount) * Math.PI * 2 + (i % 3) * 0.25;
+      const radius = 2.6 + (i % 5) * 0.85;
+      const x = Math.cos(angle) * radius;
+      const y = 0.8 + Math.abs(Math.sin(angle)) * 2.8;
+      const z = -((i * 1.9) % 28);
+      const len = 3.2 + (i % 4) * 1.1;
+      this.streakOffsets.push({ x, y, z, len });
+    }
+    const streakGeo = new THREE.BufferGeometry();
+    streakGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    this.speedStreaksMat = new THREE.LineBasicMaterial({
+      color: 0xfff5e0,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.speedStreaks = new THREE.LineSegments(streakGeo, this.speedStreaksMat);
+    this.speedStreaks.frustumCulled = false;
+    this.scene.add(this.speedStreaks);
 
     // Position initial frame nicely
     this.road.update(0);
@@ -270,6 +306,10 @@ export class RideEngine {
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
       this.renderer.toneMappingExposure = 1.05;
+      // Compile procedural golden-hour HDRI environment map for real PBR reflections!
+      this.envHandle = createGoldenHourEnvironment(this.renderer);
+      this.scene.environment =
+        this.graphicsPreset === 'low' ? null : this.envHandle.envMap;
       this.renderer.domElement.style.display = 'block';
       this.renderer.domElement.style.width = '100%';
       this.renderer.domElement.style.height = '100%';
@@ -327,6 +367,8 @@ export class RideEngine {
           ? 0.0024
           : 0.0018;
     this.scene.fog = new THREE.FogExp2(0xe8dac6, fogDensity);
+    this.scene.environment =
+      this.graphicsPreset === 'low' ? null : (this.envHandle?.envMap ?? null);
     this.road.setPreset(this.graphicsPreset);
   }
 
@@ -382,6 +424,10 @@ export class RideEngine {
     this.character = character;
     this.bike.setCharacter(character);
     this.bike.setCharacterVisibility(this.cameraCtrl.getMode() === 'helmet');
+  }
+
+  public setCustomization(custom: BikeCustomization): void {
+    this.bike.setCustomization(custom);
   }
 
   public setCameraMode(mode: CameraMode): void {
@@ -441,8 +487,12 @@ export class RideEngine {
     this.distanceMeter = 0;
     this.laneX = -2.4;
     this.speedMps = 6; // slight rolling start
+    this.prevSpeedMps = 6;
     this.maxSpeedKmh = 0;
     this.leanRad = 0;
+    this.suspY = 0;
+    this.suspVelY = 0;
+    this.pitchRad = 0;
     this.wheelAngle = 0;
     this.elapsedMs = 0;
     this.invulnerableUntilMs = 0;
@@ -567,9 +617,30 @@ export class RideEngine {
     this.distanceMeter += this.speedMps * dt;
     this.wheelAngle += (this.speedMps / 0.32) * dt;
 
-    // Smooth motorcycle lean & handlebar animation
+    // Smooth motorcycle lean & spring-damper suspension physics!
     const targetLean = -inp.steer * (0.28 + Math.min(0.24, this.speedMps * 0.008));
     this.leanRad += (targetLean - this.leanRad) * Math.min(1, dt * 10);
+
+    // Longitudinal acceleration drives realistic brake-dive & throttle-squat pitch
+    const accelMps2 = (this.speedMps - this.prevSpeedMps) / Math.max(0.001, dt);
+    this.prevSpeedMps = this.speedMps;
+    const targetPitch = Math.max(-0.085, Math.min(0.065, accelMps2 * 0.0045));
+    this.pitchRad += (targetPitch - this.pitchRad) * Math.min(1, dt * 9);
+
+    // Road texture bumps feed vertical impulses into chassis spring-damper
+    const chunkIdx = Math.floor(this.distanceMeter / 250);
+    const roughFactor = onShoulder ? 1.0 : chunkIdx % 6 === 4 ? 0.55 : 0.14;
+    if (this.speedMps > 6) {
+      const bump =
+        Math.sin(this.distanceMeter * 1.4) * 0.25 +
+        Math.sin(this.distanceMeter * 3.1) * 0.18;
+      this.suspVelY += bump * roughFactor * (this.speedMps / 22) * dt * 16;
+    }
+    // Spring-damper integration (k=145, c=15)
+    const springForce = -145 * this.suspY - 15 * this.suspVelY;
+    this.suspVelY += springForce * dt;
+    this.suspY = Math.max(-0.075, Math.min(0.075, this.suspY + this.suspVelY * dt));
+    this.bike.updateSuspension(this.suspY, this.pitchRad, this.leanRad);
 
     // Update road chunks & traffic
     this.road.update(this.distanceMeter);
@@ -632,9 +703,11 @@ export class RideEngine {
       steer: inp.steer,
     });
 
-    // Update procedural audio & live helmet-cam digital speedometer
+    // Update procedural audio, neon underglow, motion blur streaks & live helmet-cam speedometer
     const rpmRatio = Math.min(1, ((speedKmh % 36) / 36) * 0.45 + speedRatio * 0.55);
     this.bike.updateDash(speedKmh, rpmRatio);
+    this.bike.updateUnderglow(this.elapsedMs / 1000, speedRatio, inp.throttle);
+    this.updateSpeedStreaks(dt, speedRatio);
     this.audio.update(dt, rpmRatio, speedRatio, this.phase === 'playing');
 
     // Finish line check
@@ -654,6 +727,7 @@ export class RideEngine {
     this.invulnerableUntilMs = this.elapsedMs + SCORING.INVULNERABILITY_MS;
     // Recover from same place with brief slow-down, no crash limit
     this.speedMps = Math.max(4, this.speedMps * 0.34);
+    this.suspVelY -= 1.35; // heavy suspension compression jolt on impact
     this.cameraCtrl.addShake(0.85);
     this.audio.playCrash();
     this.showBanner('Crash! −500 medical, −300 repair', 'bad', 2400);
@@ -806,5 +880,53 @@ export class RideEngine {
       this.renderer.domElement.remove();
       this.renderer = null;
     }
+    this.envHandle?.dispose();
+    this.envHandle = null;
+    this.speedStreaks.geometry.dispose();
+    this.speedStreaksMat.dispose();
+    this.bike.dispose();
+  }
+
+  private updateSpeedStreaks(dt: number, speedRatio: number): void {
+    // Enable crisp velocity streaks above ~72 km/h on Balanced/High presets
+    const intensity =
+      this.graphicsPreset === 'low'
+        ? 0
+        : Math.max(0, (speedRatio - 0.48) / 0.52);
+
+    this.speedStreaksMat.opacity = intensity * 0.34;
+    this.speedStreaks.visible = intensity > 0.01;
+    if (!this.speedStreaks.visible) return;
+
+    const attr = this.speedStreaks.geometry.getAttribute(
+      'position',
+    ) as THREE.BufferAttribute;
+    const arr = attr.array as Float32Array;
+    const speed = 18 + intensity * 48;
+    const origin = this.bike.root.position;
+    const yaw = this.bike.root.rotation.y;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+
+    for (let i = 0; i < this.streakOffsets.length; i += 1) {
+      const st = this.streakOffsets[i];
+      st.z += speed * dt;
+      if (st.z > 8) st.z -= 34;
+
+      const lx = st.x;
+      const ly = st.y;
+      const lz0 = st.z;
+      const lz1 = st.z - st.len * (0.6 + intensity * 1.1);
+
+      const base = i * 6;
+      arr[base] = origin.x + lx * cosY + lz0 * sinY;
+      arr[base + 1] = origin.y + ly;
+      arr[base + 2] = origin.z - lx * sinY + lz0 * cosY;
+
+      arr[base + 3] = origin.x + lx * cosY + lz1 * sinY;
+      arr[base + 4] = origin.y + ly;
+      arr[base + 5] = origin.z - lx * sinY + lz1 * cosY;
+    }
+    attr.needsUpdate = true;
   }
 }

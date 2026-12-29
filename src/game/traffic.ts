@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { TrackSpline, type RoadSample } from './road';
+import { createContactShadowTexture } from './textures';
 
 export type VehicleKind =
   | 'bus'
@@ -92,9 +93,30 @@ export interface TrafficStepEvents {
   nearMissed: boolean;
 }
 
-function createVehicleMesh(kind: VehicleKind, color: number): THREE.Group {
+function createVehicleMesh(
+  kind: VehicleKind,
+  color: number,
+  contactShadowTex: THREE.CanvasTexture,
+): THREE.Group {
   const spec = VEHICLE_SPECS[kind];
   const group = new THREE.Group();
+
+  // Soft Gaussian contact shadow decal directly beneath every vehicle (grounds traffic instantly!)
+  const shadowMat = new THREE.MeshBasicMaterial({
+    map: contactShadowTex,
+    transparent: true,
+    opacity: kind === 'motorcycle' ? 0.72 : 0.85,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+  });
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(spec.width * 1.48, spec.length * 1.24),
+    shadowMat,
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.025;
+  group.add(shadow);
 
   if (kind === 'motorcycle') {
     const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 0.4, metalness: 0.35 });
@@ -221,6 +243,7 @@ export class TrafficManager {
   private readonly spline: TrackSpline;
   private readonly density: number;
   private readonly vehicles: TrafficVehicle[] = [];
+  private readonly contactShadowTex: THREE.CanvasTexture;
   private readonly tmpSample: RoadSample = {
     position: new THREE.Vector3(),
     forward: new THREE.Vector3(),
@@ -241,6 +264,7 @@ export class TrafficManager {
     this.spline = spline;
     this.trackLength = trackLengthMeter;
     this.density = density;
+    this.contactShadowTex = createContactShadowTexture();
     this.seedInitial();
   }
 
@@ -271,7 +295,7 @@ export class TrafficManager {
     const kind = this.pickKind(direction);
     const spec = VEHICLE_SPECS[kind];
     const color = spec.colors[Math.floor(Math.random() * spec.colors.length)];
-    const mesh = createVehicleMesh(kind, color);
+    const mesh = createVehicleMesh(kind, color, this.contactShadowTex);
 
     const speedJitter = 0.85 + Math.random() * 0.3;
     const vehicle: TrafficVehicle = {
@@ -423,5 +447,6 @@ export class TrafficManager {
       this.disposeMesh(v.mesh);
     }
     this.vehicles.length = 0;
+    this.contactShadowTex.dispose();
   }
 }

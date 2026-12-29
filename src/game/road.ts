@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { GraphicsPreset, TrackManifest } from './types';
+import { createNormalMapFromCanvas } from './textures';
 
 export const ROAD_HALF_WIDTH = 5.5;
 export const SHOULDER_WIDTH = 3.1;
@@ -105,7 +106,7 @@ export class TrackSpline {
 
 /* ---------- Procedural photographic textures ---------- */
 
-function createAsphaltTexture(): THREE.CanvasTexture {
+function createAsphaltTexture(): { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture } {
   const c = document.createElement('canvas');
   c.width = 512;
   c.height = 512;
@@ -163,10 +164,12 @@ function createAsphaltTexture(): THREE.CanvasTexture {
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
-  return tex;
+  const normalMap = createNormalMapFromCanvas(c, 1.35, false);
+  normalMap.anisotropy = 4;
+  return { map: tex, normalMap };
 }
 
-function createShoulderTexture(): THREE.CanvasTexture {
+function createShoulderTexture(): { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture } {
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 256;
@@ -198,10 +201,11 @@ function createShoulderTexture(): THREE.CanvasTexture {
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  const normalMap = createNormalMapFromCanvas(c, 1.8, true);
+  return { map: tex, normalMap };
 }
 
-function createGrassTexture(): THREE.CanvasTexture {
+function createGrassTexture(): { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture } {
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 256;
@@ -226,10 +230,11 @@ function createGrassTexture(): THREE.CanvasTexture {
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  const normalMap = createNormalMapFromCanvas(c, 1.15, true);
+  return { map: tex, normalMap };
 }
 
-function createTinRoofTexture(baseHex: string): THREE.CanvasTexture {
+function createTinRoofTexture(baseHex: string): { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture } {
   const c = document.createElement('canvas');
   c.width = 128;
   c.height = 128;
@@ -238,15 +243,38 @@ function createTinRoofTexture(baseHex: string): THREE.CanvasTexture {
     ctx.fillStyle = baseHex;
     ctx.fillRect(0, 0, 128, 128);
     for (let x = 0; x < 128; x += 8) {
-      ctx.fillStyle = 'rgba(0,0,0,0.16)';
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
       ctx.fillRect(x, 0, 3, 128);
-      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
       ctx.fillRect(x + 3, 0, 2, 128);
     }
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  const normalMap = createNormalMapFromCanvas(c, 2.8, true);
+  return { map: tex, normalMap };
+}
+
+function createPlasterNormalMap(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#808080';
+    ctx.fillRect(0, 0, 128, 128);
+    let seed = 777;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+    for (let i = 0; i < 3200; i += 1) {
+      const v = Math.floor(105 + rand() * 52);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(Math.floor(rand() * 128), Math.floor(rand() * 128), 3, 2);
+    }
+  }
+  return createNormalMapFromCanvas(c, 1.4, true);
 }
 
 function makeSignTexture(
@@ -450,12 +478,18 @@ export class RoadStreamer {
   private readonly totalChunks: number;
   private preset: GraphicsPreset;
 
-  // Shared textures & materials
+  // Shared textures & normal maps
   private readonly asphaltTex: THREE.CanvasTexture;
+  private readonly asphaltNormalTex: THREE.CanvasTexture;
   private readonly shoulderTex: THREE.CanvasTexture;
+  private readonly shoulderNormalTex: THREE.CanvasTexture;
   private readonly grassTex: THREE.CanvasTexture;
+  private readonly grassNormalTex: THREE.CanvasTexture;
   private readonly tinGreyTex: THREE.CanvasTexture;
+  private readonly tinGreyNormalTex: THREE.CanvasTexture;
   private readonly tinTealTex: THREE.CanvasTexture;
+  private readonly tinTealNormalTex: THREE.CanvasTexture;
+  private readonly plasterNormalTex: THREE.CanvasTexture;
 
   private readonly asphaltMat: THREE.MeshStandardMaterial;
   private readonly roughRoadMat: THREE.MeshStandardMaterial;
@@ -502,34 +536,58 @@ export class RoadStreamer {
     this.spline = new TrackSpline(manifest);
     this.totalChunks = Math.ceil((manifest.distanceKm * 1000 + 200) / CHUNK_LENGTH);
 
-    this.asphaltTex = createAsphaltTexture();
-    this.shoulderTex = createShoulderTexture();
-    this.grassTex = createGrassTexture();
-    this.tinGreyTex = createTinRoofTexture('#646b73');
-    this.tinTealTex = createTinRoofTexture('#375a63');
+    const asphaltPack = createAsphaltTexture();
+    const shoulderPack = createShoulderTexture();
+    const grassPack = createGrassTexture();
+    const tinGreyPack = createTinRoofTexture('#646b73');
+    const tinTealPack = createTinRoofTexture('#375a63');
+
+    this.asphaltTex = asphaltPack.map;
+    this.asphaltNormalTex = asphaltPack.normalMap;
+    this.shoulderTex = shoulderPack.map;
+    this.shoulderNormalTex = shoulderPack.normalMap;
+    this.grassTex = grassPack.map;
+    this.grassNormalTex = grassPack.normalMap;
+    this.tinGreyTex = tinGreyPack.map;
+    this.tinGreyNormalTex = tinGreyPack.normalMap;
+    this.tinTealTex = tinTealPack.map;
+    this.tinTealNormalTex = tinTealPack.normalMap;
+    this.plasterNormalTex = createPlasterNormalMap();
 
     this.asphaltMat = new THREE.MeshStandardMaterial({
       map: this.asphaltTex,
-      roughness: 0.94,
-      metalness: 0.02,
+      normalMap: this.asphaltNormalTex,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: 0.88,
+      metalness: 0.06,
+      envMapIntensity: 0.65,
     });
     this.roughRoadMat = new THREE.MeshStandardMaterial({
       map: this.asphaltTex,
+      normalMap: this.asphaltNormalTex,
+      normalScale: new THREE.Vector2(1.5, 1.5),
       color: 0xd0c6b8,
-      roughness: 0.98,
+      roughness: 0.96,
     });
     this.bridgeDeckMat = new THREE.MeshStandardMaterial({
       map: this.asphaltTex,
+      normalMap: this.asphaltNormalTex,
+      normalScale: new THREE.Vector2(0.7, 0.7),
       color: 0xd6dbe2,
-      roughness: 0.88,
+      roughness: 0.84,
+      metalness: 0.08,
     });
     this.shoulderMat = new THREE.MeshStandardMaterial({
       map: this.shoulderTex,
-      roughness: 1,
+      normalMap: this.shoulderNormalTex,
+      normalScale: new THREE.Vector2(1.1, 1.1),
+      roughness: 0.98,
     });
     this.grassMat = new THREE.MeshStandardMaterial({
       map: this.grassTex,
-      roughness: 1,
+      normalMap: this.grassNormalTex,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughness: 0.98,
     });
     this.trunkMat = new THREE.MeshStandardMaterial({
       color: 0x4f3d2e,
@@ -570,8 +628,10 @@ export class RoadStreamer {
       roughness: 0.86,
     });
     this.plasterMat = new THREE.MeshStandardMaterial({
-      color: 0xc2bbb0, // weathered brick/cement roadside wall
-      roughness: 0.96,
+      color: 0xc2bbb0, // weathered brick/cement roadside wall with stucco normal relief
+      normalMap: this.plasterNormalTex,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughness: 0.94,
     });
     this.darkDoorMat = new THREE.MeshStandardMaterial({
       color: 0x1c1917,
@@ -996,8 +1056,14 @@ export class RoadStreamer {
       const roofGeo = new THREE.BoxGeometry(w + 1.4, 0.24, len + 0.8);
       const roofMat = new THREE.MeshStandardMaterial({
         map: lm.type === 'tea_stall' ? this.tinTealTex : this.tinGreyTex,
-        roughness: 0.72,
-        metalness: 0.28,
+        normalMap:
+          lm.type === 'tea_stall'
+            ? this.tinTealNormalTex
+            : this.tinGreyNormalTex,
+        normalScale: new THREE.Vector2(1.4, 1.4),
+        roughness: 0.58,
+        metalness: 0.36,
+        envMapIntensity: 0.95,
       });
       const roof = new THREE.Mesh(roofGeo, roofMat);
       roof.position.set(x - sideSign * 0.45, h + 0.16, 0);
@@ -1133,10 +1199,16 @@ export class RoadStreamer {
     }
     this.chunks.clear();
     this.asphaltTex.dispose();
+    this.asphaltNormalTex.dispose();
     this.shoulderTex.dispose();
+    this.shoulderNormalTex.dispose();
     this.grassTex.dispose();
+    this.grassNormalTex.dispose();
     this.tinGreyTex.dispose();
+    this.tinGreyNormalTex.dispose();
     this.tinTealTex.dispose();
+    this.tinTealNormalTex.dispose();
+    this.plasterNormalTex.dispose();
     this.asphaltMat.dispose();
     this.roughRoadMat.dispose();
     this.bridgeDeckMat.dispose();

@@ -28,26 +28,34 @@ import { RideEngine } from '@/game/engine';
 import { PlayerBadge } from '@/components/game/PlayerBadge';
 import { detectTiltSupport, requestTiltPermission } from '@/game/input';
 import { KUSHTIA_MEHERPUR_MANIFEST } from '@/game/tracks';
-import type {
-  CameraMode,
-  ControlMode,
-  GameSnapshot,
-  GraphicsPreset,
-  LocalRun,
-  RiderCharacter,
-  RunLogEntry,
+import {
+  BIKE_PAINTS,
+  UNDERGLOW_COLORS,
+  type BikeCustomization,
+  type BikePaintId,
+  type BodyKitId,
+  type CameraMode,
+  type ControlMode,
+  type GameSnapshot,
+  type GraphicsPreset,
+  type LocalRun,
+  type RiderCharacter,
+  type RunLogEntry,
+  type UnderglowColorId,
 } from '@/game/types';
 import { FeedbackDialog } from '@/components/feedback/FeedbackDialog';
 import { trackEvent } from '@/lib/analytics-client';
 import {
   generateUuid,
   getBestGuestRun,
+  getSavedBikeCustomization,
   getSavedCamera,
   getSavedCharacter,
   getSavedControlMode,
   getSavedGraphics,
   getSavedMuted,
   getSavedTiltCalibration,
+  saveBikeCustomization,
   saveCamera,
   saveCharacter,
   saveControlMode,
@@ -144,6 +152,11 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
   const activeServerRunIdRef = useRef<string | undefined>(undefined);
 
   const [character, setCharacter] = useState<RiderCharacter>('MALE');
+  const [bikeCustom, setBikeCustom] = useState<BikeCustomization>({
+    bodyKit: 'street',
+    paint: 'crimson',
+    underglow: 'emerald',
+  });
   const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
   const [graphicsPreset, setGraphicsPreset] = useState<GraphicsPreset>('balanced');
   const [controlMode, setControlMode] = useState<ControlMode>('keyboard');
@@ -189,6 +202,7 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
   // Load saved preferences once on client mount
   useEffect(() => {
     setCharacter(getSavedCharacter());
+    setBikeCustom(getSavedBikeCustomization());
     setCameraMode(getSavedCamera());
     setGraphicsPreset(getSavedGraphics());
     setControlMode(getSavedControlMode());
@@ -217,6 +231,7 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
     if (!container) return;
 
     const initChar = getSavedCharacter();
+    const initCustom = getSavedBikeCustomization();
     const initCam = getSavedCamera();
     const initGfx = getSavedGraphics();
     const initCtrl = getSavedControlMode();
@@ -227,6 +242,7 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
       container,
       manifest: KUSHTIA_MEHERPUR_MANIFEST,
       character: initChar,
+      customization: initCustom,
       cameraMode: initCam,
       graphicsPreset: initGfx,
       controlMode: initCtrl,
@@ -369,6 +385,7 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
     activeServerRunIdRef.current = undefined;
 
     engineRef.current?.setCharacter(character);
+    engineRef.current?.setCustomization(bikeCustom);
     engineRef.current?.setCameraMode(cameraMode);
     engineRef.current?.setGraphicsPreset(graphicsPreset);
     engineRef.current?.setControlMode(chosenMode);
@@ -426,6 +443,15 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
     saveCharacter(next);
     engineRef.current?.setCharacter(next);
     persistPreferenceRemote({ character: next });
+  };
+
+  const handleBikeCustomChange = (partial: Partial<BikeCustomization>) => {
+    setBikeCustom((prev) => {
+      const next = { ...prev, ...partial };
+      saveBikeCustomization(next);
+      engineRef.current?.setCustomization(next);
+      return next;
+    });
   };
 
   const handleCameraToggle = () => {
@@ -499,6 +525,22 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
     <div className="relative h-dvh w-full overflow-hidden bg-[#090d12] select-none">
       {/* Dedicated Three.js mount node (never re-rendered per frame) */}
       <div ref={mountRef} className="absolute inset-0" />
+
+      {/* Subtle peripheral radial speed motion-blur vignette at high speed */}
+      {snapshot.phase === 'playing' &&
+        graphicsPreset !== 'low' &&
+        snapshot.speedKmh > 82 && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-10 transition-opacity duration-150"
+            style={{
+              opacity: Math.min(0.55, ((snapshot.speedKmh - 82) / 66) * 0.55),
+              background:
+                'radial-gradient(ellipse 68% 68% at 50% 50%, transparent 56%, rgba(9,13,18,0.68) 100%)',
+              boxShadow: 'inset 0 0 80px rgba(255,244,214,0.14)',
+            }}
+          />
+        )}
 
       {/* WebGL Error Fallback */}
       {snapshot.phase === 'error' && (
@@ -939,6 +981,99 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
                   </button>
                 );
               })}
+            </div>
+
+            {/* Bike Garage: Custom Body Kit, Paint & Neon Underglow */}
+            <div className="mt-4 space-y-2.5 rounded-xl border border-slate-800 bg-slate-900/65 p-3">
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Body Kit
+                </p>
+                <div className="flex gap-1.5">
+                  {(
+                    [
+                      { id: 'street', label: 'Street' },
+                      { id: 'gp', label: 'GP Aero' },
+                      { id: 'cafe', label: 'Café' },
+                    ] as Array<{ id: BodyKitId; label: string }>
+                  ).map((k) => (
+                    <button
+                      key={k.id}
+                      type="button"
+                      onClick={() => handleBikeCustomChange({ bodyKit: k.id })}
+                      className={cn(
+                        'whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-semibold transition',
+                        bikeCustom.bodyKit === k.id
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700',
+                      )}
+                    >
+                      {k.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Paint
+                </p>
+                <div className="flex items-center gap-2">
+                  {(Object.keys(BIKE_PAINTS) as BikePaintId[]).map((pid) => {
+                    const p = BIKE_PAINTS[pid];
+                    const active = bikeCustom.paint === pid;
+                    return (
+                      <button
+                        key={pid}
+                        type="button"
+                        title={p.label}
+                        aria-label={`Paint ${p.label}`}
+                        onClick={() => handleBikeCustomChange({ paint: pid })}
+                        className={cn(
+                          'h-6 w-6 rounded-full border-2 transition',
+                          active ? 'scale-110 border-white' : 'border-slate-700',
+                        )}
+                        style={{ backgroundColor: p.css }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Neon Underglow
+                </p>
+                <div className="flex items-center gap-1.5">
+                  {(Object.keys(UNDERGLOW_COLORS) as UnderglowColorId[]).map(
+                    (uid) => {
+                      const u = UNDERGLOW_COLORS[uid];
+                      const active = bikeCustom.underglow === uid;
+                      return (
+                        <button
+                          key={uid}
+                          type="button"
+                          title={u.label}
+                          aria-label={`Underglow ${u.label}`}
+                          onClick={() =>
+                            handleBikeCustomChange({ underglow: uid })
+                          }
+                          className={cn(
+                            'h-5 w-5 rounded-full border-2 transition',
+                            active
+                              ? 'scale-110 border-white shadow-[0_0_8px_currentColor]'
+                              : 'border-slate-700',
+                          )}
+                          style={{
+                            backgroundColor: u.css,
+                            color: uid === 'off' ? 'transparent' : u.css,
+                          }}
+                        />
+                      );
+                    },
+                  )}
+                </div>
+              </div>
             </div>
 
             {/* Quick Preferences */}
