@@ -301,7 +301,11 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
   const submitRunIfSignedIn = async (localRun: LocalRun, runLog: RunLogEntry[]) => {
     setServerSyncMessage(null);
     if (!localRun.serverRunId) {
-      setServerSyncMessage('Saved locally on this device. Sign in to submit ranked runs.');
+      setServerSyncMessage(
+        isSignedInUser
+          ? 'Saved locally on this device.'
+          : 'Saved locally on this device. Sign in to submit ranked runs.',
+      );
       return;
     }
     try {
