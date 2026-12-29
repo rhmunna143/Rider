@@ -306,6 +306,44 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
           // Attempt ranked run submission if server issued a run ID
           void submitRunIfSignedIn(localRun, summary.runLog);
         },
+        onGameOver: (summary) => {
+          const clientRunId = activeClientRunIdRef.current || generateUuid();
+          const localRun: LocalRun = {
+            clientRunId,
+            serverRunId: activeServerRunIdRef.current,
+            trackId: KUSHTIA_MEHERPUR_MANIFEST.id,
+            character: getSavedCharacter(),
+            status: 'QUIT',
+            score: summary.score,
+            distanceMeter: summary.distanceMeter,
+            maxSpeedKmh: summary.maxSpeedKmh,
+            nearMisses: summary.nearMisses,
+            crashCount: summary.crashCount,
+            safeKm: summary.safeKm,
+            durationMs: summary.durationMs,
+            runLog: summary.runLog,
+            cameraUsed: summary.cameraUsed,
+            inputUsed: summary.inputUsed,
+            source: activeServerRunIdRef.current ? 'live' : 'guest_local',
+            completedAt: new Date().toISOString(),
+          };
+          saveGuestRun(localRun);
+          setLastResult(localRun);
+          trackEvent('RUN_QUIT', {
+            runId: clientRunId,
+            trackId: KUSHTIA_MEHERPUR_MANIFEST.id,
+            atMeter: summary.distanceMeter,
+            props: {
+              reason: 'score_zero_crash',
+              durationMs: summary.durationMs,
+              crashCount: summary.crashCount,
+              nearMisses: summary.nearMisses,
+              camera: summary.cameraUsed,
+              input: summary.inputUsed,
+              character: localRun.character,
+            },
+          });
+        },
       },
     });
 
@@ -817,18 +855,16 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
                     ) : (
                       <div className="flex flex-col gap-1.5 rounded-xl border border-amber-400/45 bg-slate-950/80 px-3 py-2 text-xs text-amber-200 backdrop-blur-md">
                         <div className="flex items-center gap-2">
-                          <span className="font-[family-name:var(--font-jetbrains-mono)]">
-                            {snapshot.tiltSensorActive
-                              ? `${snapshot.tiltAngleDeg >= 0 ? '+' : ''}${snapshot.tiltAngleDeg.toFixed(0)}°`
-                              : 'Waiting…'}
-                          </span>
-                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] uppercase text-amber-200">
-                            {snapshot.tiltSource === 'orientation'
-                              ? 'gyro'
-                              : snapshot.tiltSource === 'motion'
-                                ? 'accel'
-                                : 'sensor'}
-                          </span>
+                          {/* Live tilt balance bar (no numeric degree readout) */}
+                          <div className="relative h-2 w-28 overflow-hidden rounded-full bg-slate-800">
+                            <div className="absolute left-1/2 top-0 h-full w-px bg-slate-500" />
+                            <div
+                              className="absolute top-0 h-full w-2.5 -translate-x-1/2 rounded-full bg-emerald-400 transition-transform duration-75"
+                              style={{
+                                left: `${Math.max(8, Math.min(92, 50 + (snapshot.tiltAngleDeg / 22) * 42))}%`,
+                              }}
+                            />
+                          </div>
                           <button
                             type="button"
                             onClick={handleCalibrateTilt}
@@ -837,17 +873,6 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
                           >
                             Zero
                           </button>
-                        </div>
-
-                        {/* Live tilt balance bar */}
-                        <div className="relative h-1.5 w-28 overflow-hidden rounded-full bg-slate-800">
-                          <div className="absolute left-1/2 top-0 h-full w-px bg-slate-500" />
-                          <div
-                            className="absolute top-0 h-full w-2.5 -translate-x-1/2 rounded-full bg-emerald-400 transition-transform duration-75"
-                            style={{
-                              left: `${Math.max(8, Math.min(92, 50 + (snapshot.tiltAngleDeg / 22) * 42))}%`,
-                            }}
-                          />
                         </div>
 
                         {tiltNoSensorData && (
@@ -897,22 +922,24 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
                     >
                       BRAKE
                     </button>
-                    <button
-                      type="button"
-                      aria-label="Throttle"
-                      onPointerDown={() =>
-                        engineRef.current?.setTouchInput({ throttle: 1, brake: 0 })
-                      }
-                      onPointerUp={() =>
-                        engineRef.current?.setTouchInput({ throttle: 0 })
-                      }
-                      onPointerLeave={() =>
-                        engineRef.current?.setTouchInput({ throttle: 0 })
-                      }
-                      className="flex h-16 w-20 touch-none items-center justify-center rounded-2xl border border-emerald-400/70 bg-emerald-600/80 text-xs font-bold text-slate-950 backdrop-blur-md active:bg-emerald-400"
-                    >
-                      GAS
-                    </button>
+                    {controlMode === 'touch' && (
+                      <button
+                        type="button"
+                        aria-label="Throttle"
+                        onPointerDown={() =>
+                          engineRef.current?.setTouchInput({ throttle: 1, brake: 0 })
+                        }
+                        onPointerUp={() =>
+                          engineRef.current?.setTouchInput({ throttle: 0 })
+                        }
+                        onPointerLeave={() =>
+                          engineRef.current?.setTouchInput({ throttle: 0 })
+                        }
+                        className="flex h-16 w-20 touch-none items-center justify-center rounded-2xl border border-emerald-400/70 bg-emerald-600/80 text-xs font-bold text-slate-950 backdrop-blur-md active:bg-emerald-400"
+                      >
+                        GAS
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
@@ -1242,6 +1269,74 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
                 <Home className="h-3.5 w-3.5" />
                 {strings.game.quit}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Game Over Overlay (score reached 0 after crash penalty) */}
+      {snapshot.phase === 'gameover' && (
+        <div className="fixed inset-0 z-40 flex items-end justify-center overflow-y-auto bg-slate-950/35 p-4 backdrop-blur-[1px] sm:items-center">
+          <div className="w-full max-w-md rounded-3xl border border-rose-500/50 bg-[#140d12]/95 p-6 text-center shadow-2xl sm:p-7">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-500/20 text-rose-400">
+              <AlertTriangle className="h-7 w-7" />
+            </div>
+            <h2 className="mt-4 font-[family-name:var(--font-space-grotesk)] text-3xl font-bold text-white">
+              Game Over
+            </h2>
+            <p className="mt-1 text-sm text-rose-200/90">
+              Crash penalty reduced your score to 0
+            </p>
+
+            <dl className="mt-5 grid grid-cols-2 gap-3 text-left">
+              <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-3">
+                <dt className="text-[11px] text-slate-400">Distance</dt>
+                <dd className="font-[family-name:var(--font-jetbrains-mono)] text-lg font-bold text-white">
+                  {((lastResult?.distanceMeter ?? snapshot.distanceMeter) / 1000).toFixed(2)} km
+                </dd>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-3">
+                <dt className="text-[11px] text-slate-400">Time</dt>
+                <dd className="font-[family-name:var(--font-jetbrains-mono)] text-lg font-bold text-white">
+                  {formatDuration(lastResult?.durationMs ?? snapshot.elapsedMs)}
+                </dd>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-3">
+                <dt className="text-[11px] text-slate-400">Near Misses</dt>
+                <dd className="font-[family-name:var(--font-jetbrains-mono)] text-lg font-bold text-amber-300">
+                  {lastResult?.nearMisses ?? snapshot.nearMisses}
+                </dd>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-3">
+                <dt className="text-[11px] text-slate-400">Crashes</dt>
+                <dd className="font-[family-name:var(--font-jetbrains-mono)] text-lg font-bold text-rose-400">
+                  {lastResult?.crashCount ?? snapshot.crashCount}
+                </dd>
+              </div>
+            </dl>
+
+            <div className="mt-6 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => void handleStartRide()}
+                className="flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-bold text-slate-950 hover:bg-emerald-400"
+              >
+                <RotateCcw className="h-4 w-4" />
+                Try Again
+              </button>
+              <Link
+                href="/leaderboard"
+                className="flex items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-sm font-semibold text-white hover:bg-slate-800"
+              >
+                <Trophy className="h-4 w-4 text-amber-400" />
+                Boards
+              </Link>
+            </div>
+
+            <div className="mt-3 flex items-center justify-center">
+              <Link href="/" className="text-xs text-slate-400 hover:text-white">
+                Home
+              </Link>
             </div>
           </div>
         </div>

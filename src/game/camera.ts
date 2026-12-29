@@ -78,13 +78,13 @@ export class BikeCameraController {
 
       this.tmpPos
         .copy(bikePos)
-        .addScaledVector(this.tmpWorldUp, 1.46 + vibeY + shakeY)
-        .addScaledVector(roadForward, -0.06)
+        .addScaledVector(this.tmpWorldUp, 1.44 + vibeY + shakeY)
+        .addScaledVector(roadForward, -0.14)
         .addScaledVector(roadRight, -leanRad * 0.24 + vibeX + shakeX);
 
       this.tmpLook
         .copy(bikePos)
-        .addScaledVector(this.tmpWorldUp, 0.98)
+        .addScaledVector(this.tmpWorldUp, 1.02)
         .addScaledVector(roadForward, 24)
         .addScaledVector(roadRight, -leanRad * 2.0);
 

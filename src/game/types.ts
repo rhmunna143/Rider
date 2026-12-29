@@ -85,7 +85,13 @@ export type RunLogEntry = {
   atMs: number;
 };
 
-export type GamePhase = 'idle' | 'playing' | 'paused' | 'finished' | 'error';
+export type GamePhase =
+  | 'idle'
+  | 'playing'
+  | 'paused'
+  | 'finished'
+  | 'gameover'
+  | 'error';
 
 export type FpsBucket = '<25' | '25-44' | '45-59' | '60+';
 

@@ -30,6 +30,7 @@ export interface BikeRig {
   setCharacterVisibility: (helmetCam: boolean) => void;
   setCharacter: (character: RiderCharacter) => void;
   setCustomization: (custom: BikeCustomization) => void;
+  setMirrorTexture: (texture: THREE.Texture | null) => void;
   updateSuspension: (offsetY: number, pitchRad: number, leanRad: number) => void;
   updateUnderglow: (elapsedSec: number, speedRatio: number, throttle: number) => void;
   updateDash: (speedKmh: number, rpmRatio: number) => void;
@@ -542,11 +543,11 @@ function buildBodyKitMeshes(
 
     g.add(buildCurvedExhaust(0.22, chromeMat, frameMat, 0.2, 1.0));
 
-    // Sculpted street nose cowl + LED headlamp
+    // Sculpted street nose cowl + LED headlamp (tucked cleanly below the raised speedometer!)
     const noseShape = new THREE.Shape();
-    noseShape.moveTo(0.5, 0.8);
-    noseShape.lineTo(0.8, 0.84);
-    noseShape.quadraticCurveTo(0.76, 1.06, 0.52, 1.08);
+    noseShape.moveTo(0.5, 0.78);
+    noseShape.lineTo(0.8, 0.82);
+    noseShape.quadraticCurveTo(0.76, 0.99, 0.56, 1.0);
     noseShape.closePath();
     g.add(new THREE.Mesh(extrudeBikeProfile(noseShape, 0.28, 0.03), bodyMat));
 
@@ -554,7 +555,7 @@ function buildBodyKitMeshes(
       new THREE.BoxGeometry(0.2, 0.09, 0.05),
       headlightMat,
     );
-    hl.position.set(0, 0.91, -0.79);
+    hl.position.set(0, 0.88, -0.79);
     g.add(hl);
   }
 
@@ -806,6 +807,18 @@ export function createBikeRig(
     new THREE.Mesh(new THREE.TubeGeometry(barCurve, 12, 0.018, 8, false), chromeMat),
   );
 
+  // Real rear-view looking-glass mirror material (updated with live WebGLRenderTarget texture!)
+  const mirrorGlassMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+  });
+  const mirrorFallbackMat = new THREE.MeshStandardMaterial({
+    color: 0x9fb5c8,
+    roughness: 0.05,
+    metalness: 0.95,
+    envMapIntensity: 1.8,
+  });
+  const mirrorGlassMeshes: THREE.Mesh[] = [];
+
   for (const side of [-1, 1]) {
     const grip = new THREE.Mesh(
       new THREE.CylinderGeometry(0.028, 0.028, 0.14, 10),
@@ -823,29 +836,61 @@ export function createBikeRig(
     lever.rotation.y = side * 0.18;
     handlebarGroup.add(lever);
 
+    // Curved mirror stalk rising cleanly outward
     const stalk = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.008, 0.008, 0.18, 6),
+      new THREE.CylinderGeometry(0.009, 0.01, 0.22, 6),
       frameMat,
     );
-    stalk.position.set(side * 0.28, 0.1, 0);
+    stalk.position.set(side * 0.29, 0.11, 0.01);
     stalk.rotation.z = -side * 0.42;
     handlebarGroup.add(stalk);
 
-    const mirror = new THREE.Mesh(
-      new THREE.BoxGeometry(0.12, 0.065, 0.024),
-      chromeMat,
-    );
-    mirror.position.set(side * 0.34, 0.17, 0);
-    handlebarGroup.add(mirror);
+    // Sleek sculpted trapezoidal motorcycle mirror housing angled toward rider!
+    const mirrorAssembly = new THREE.Group();
+    mirrorAssembly.position.set(side * 0.37, 0.205, 0.02);
+    mirrorAssembly.rotation.y = -side * 0.16; // angle slightly inward toward rider eyes
+    mirrorAssembly.rotation.x = -0.08;
+    handlebarGroup.add(mirrorAssembly);
+
+    const mShape = new THREE.Shape();
+    mShape.moveTo(-0.085, -0.042);
+    mShape.lineTo(0.085, -0.036);
+    mShape.quadraticCurveTo(0.098, 0, 0.072, 0.045);
+    mShape.lineTo(-0.078, 0.042);
+    mShape.quadraticCurveTo(-0.098, 0, -0.085, -0.042);
+    mShape.closePath();
+
+    const housingGeo = new THREE.ExtrudeGeometry(mShape, {
+      depth: 0.022,
+      bevelEnabled: true,
+      bevelThickness: 0.006,
+      bevelSize: 0.006,
+      bevelSegments: 2,
+    });
+    housingGeo.translate(0, 0, -0.022);
+    const housing = new THREE.Mesh(housingGeo, frameMat);
+    mirrorAssembly.add(housing);
+
+    // Recessed live rear-view mirror glass plane facing rider (+Z)
+    const glassGeo = new THREE.PlaneGeometry(0.155, 0.072);
+    // Flip UV horizontally so right/left mirror behaves like a real looking glass!
+    const uvAttr = glassGeo.getAttribute('uv') as THREE.BufferAttribute;
+    for (let i = 0; i < uvAttr.count; i += 1) {
+      uvAttr.setX(i, 1 - uvAttr.getX(i));
+    }
+    const glass = new THREE.Mesh(glassGeo, mirrorFallbackMat);
+    glass.position.set(0, 0.002, 0.008);
+    mirrorAssembly.add(glass);
+    mirrorGlassMeshes.push(glass);
   }
 
-  // Live digital speedometer cockpit
+  // Live digital speedometer cockpit — mounted cleanly ABOVE every body kit nose cowl!
   const dash = new THREE.Mesh(
-    new THREE.BoxGeometry(0.24, 0.12, 0.05),
+    new THREE.BoxGeometry(0.28, 0.14, 0.048),
     frameMat,
   );
-  dash.position.set(0, 0.06, -0.1);
-  dash.rotation.x = -0.5;
+  dash.position.set(0, 0.145, -0.045);
+  dash.rotation.x = -0.34;
   handlebarGroup.add(dash);
 
   const dashCanvas = document.createElement('canvas');
@@ -903,12 +948,12 @@ export function createBikeRig(
 
   const screenMat = new THREE.MeshBasicMaterial({ map: dashTex });
   const dashScreen = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.2, 0.095),
+    new THREE.PlaneGeometry(0.24, 0.115),
     screenMat,
   );
-  dashScreen.position.set(0, 0.068, -0.072);
-  dashScreen.rotation.x = -0.5;
-  handlebarGroup.add(dashScreen);
+  // Mount as child of dash bezel so screen can NEVER separate or clip!
+  dashScreen.position.set(0, 0, 0.027);
+  dash.add(dashScreen);
 
   // Rider mesh (male or female)
   const riderGroup = new THREE.Group();
@@ -965,6 +1010,15 @@ export function createBikeRig(
     setCustomization(custom: BikeCustomization) {
       applyCustomization(custom);
     },
+    setMirrorTexture(texture: THREE.Texture | null) {
+      if (texture) {
+        mirrorGlassMat.map = texture;
+        mirrorGlassMat.needsUpdate = true;
+        for (const m of mirrorGlassMeshes) m.material = mirrorGlassMat;
+      } else {
+        for (const m of mirrorGlassMeshes) m.material = mirrorFallbackMat;
+      }
+    },
     updateSuspension(offsetY: number, pitchRad: number, leanRad: number) {
       sprungGroup.position.y = offsetY;
       sprungGroup.rotation.x = pitchRad;
@@ -1000,6 +1054,8 @@ export function createBikeRig(
       underglowMat.dispose();
       neonStripMat.dispose();
       screenMat.dispose();
+      mirrorGlassMat.dispose();
+      mirrorFallbackMat.dispose();
     },
   };
 }

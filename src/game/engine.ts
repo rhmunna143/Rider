@@ -40,6 +40,18 @@ export interface EngineCallbacks {
     cameraUsed: 'helmet' | 'chase' | 'mixed';
     inputUsed: ControlMode;
   }) => void;
+  onGameOver?: (summary: {
+    score: number;
+    distanceMeter: number;
+    durationMs: number;
+    maxSpeedKmh: number;
+    nearMisses: number;
+    crashCount: number;
+    safeKm: number;
+    runLog: RunLogEntry[];
+    cameraUsed: 'helmet' | 'chase' | 'mixed';
+    inputUsed: ControlMode;
+  }) => void;
   onCameraChange?: (camera: CameraMode) => void;
 }
 
@@ -103,6 +115,9 @@ export class RideEngine {
   private scene: THREE.Scene;
   private skyDome: THREE.Mesh;
   private envHandle: { envMap: THREE.Texture; dispose: () => void } | null = null;
+  private mirrorTarget: THREE.WebGLRenderTarget | null = null;
+  private mirrorCam: THREE.PerspectiveCamera;
+  private mirrorFrameTick = 0;
   private speedStreaks: THREE.LineSegments;
   private speedStreaksMat: THREE.LineBasicMaterial;
   private streakOffsets: Array<{ x: number; y: number; z: number; len: number }> = [];
@@ -136,6 +151,11 @@ export class RideEngine {
   private wheelAngle = 0;
   private elapsedMs = 0;
   private invulnerableUntilMs = 0;
+  private crashFallTimer = 0;
+  private readonly crashFallDuration = 1.25;
+  private crashFallSide: 1 | -1 = 1;
+  private crashLeanRad = 0;
+  private preGameOverCameraMode: CameraMode | null = null;
   private combo = 0;
   private lastNearMissMs = -Infinity;
   private runLog: RunLogEntry[] = [];
@@ -217,6 +237,8 @@ export class RideEngine {
     const width = Math.max(320, this.container.clientWidth || window.innerWidth);
     const height = Math.max(240, this.container.clientHeight || window.innerHeight);
     this.camera = new THREE.PerspectiveCamera(62, width / height, 0.15, 720);
+    // Dedicated rear-facing camera for real live looking-glass mirrors in Helmet Cam
+    this.mirrorCam = new THREE.PerspectiveCamera(64, 2.0, 0.25, 360);
 
     this.cameraCtrl = new BikeCameraController(options.cameraMode);
     this.cameraUsage.add(options.cameraMode);
@@ -310,6 +332,14 @@ export class RideEngine {
       this.envHandle = createGoldenHourEnvironment(this.renderer);
       this.scene.environment =
         this.graphicsPreset === 'low' ? null : this.envHandle.envMap;
+      // Live rear-view mirror render target (256x128 for blazing mobile & desktop speed!)
+      this.mirrorTarget = new THREE.WebGLRenderTarget(256, 128, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+      });
+      this.bike.setMirrorTexture(
+        this.graphicsPreset === 'low' ? null : this.mirrorTarget.texture,
+      );
       this.renderer.domElement.style.display = 'block';
       this.renderer.domElement.style.width = '100%';
       this.renderer.domElement.style.height = '100%';
@@ -369,6 +399,9 @@ export class RideEngine {
     this.scene.fog = new THREE.FogExp2(0xe8dac6, fogDensity);
     this.scene.environment =
       this.graphicsPreset === 'low' ? null : (this.envHandle?.envMap ?? null);
+    this.bike.setMirrorTexture(
+      this.graphicsPreset === 'low' ? null : (this.mirrorTarget?.texture ?? null),
+    );
     this.road.setPreset(this.graphicsPreset);
   }
 
@@ -496,6 +529,16 @@ export class RideEngine {
     this.wheelAngle = 0;
     this.elapsedMs = 0;
     this.invulnerableUntilMs = 0;
+    this.crashFallTimer = 0;
+    this.crashFallSide = 1;
+    this.crashLeanRad = 0;
+    if (this.preGameOverCameraMode) {
+      this.cameraCtrl.setMode(this.preGameOverCameraMode);
+      this.bike.setCharacterVisibility(this.preGameOverCameraMode === 'helmet');
+      this.preGameOverCameraMode = null;
+    }
+    this.bike.leanGroup.rotation.z = 0;
+    this.bike.leanGroup.position.y = 0;
     this.combo = 0;
     this.lastNearMissMs = -Infinity;
     this.runLog = [];
@@ -542,6 +585,27 @@ export class RideEngine {
         this.stepPhysics(FIXED_DT);
         this.accumulator -= FIXED_DT;
       }
+    } else if (this.phase === 'gameover') {
+      // Keep the crashed motorcycle tipped flat on the asphalt with a calm dramatic chase angle
+      this.speedMps = Math.max(0, this.speedMps - 14 * rawDt);
+      const targetFall = this.crashFallSide * 1.26;
+      this.crashLeanRad += (targetFall - this.crashLeanRad) * Math.min(1, rawDt * 8.5);
+      this.suspY += (0 - this.suspY) * Math.min(1, rawDt * 10);
+      this.pitchRad += (0 - this.pitchRad) * Math.min(1, rawDt * 10);
+      this.bike.updateSuspension(this.suspY, this.pitchRad, this.crashLeanRad);
+      this.syncBikeTransform();
+      this.cameraCtrl.update(this.camera, {
+        dt: rawDt,
+        elapsedSec: now / 1000,
+        bikePos: this.bike.root.position,
+        roadForward: this.tmpSample.forward,
+        roadRight: this.tmpSample.right,
+        speedRatio: 0,
+        leanRad: 0,
+        steer: 0,
+      });
+      this.updateSpeedStreaks(rawDt, 0);
+      this.audio.update(rawDt, 0, 0, false);
     } else if (this.phase === 'finished') {
       // Gentle coast-down camera orbit after crossing finish
       this.speedMps = Math.max(0, this.speedMps - 8 * rawDt);
@@ -561,6 +625,36 @@ export class RideEngine {
         steer: 0,
       });
       this.audio.update(rawDt, 0, 0, false);
+    }
+
+    // Render real-time rear-view looking-glass mirror reflection (every 2nd frame in Helmet Cam)
+    this.mirrorFrameTick += 1;
+    if (
+      this.mirrorTarget &&
+      this.graphicsPreset !== 'low' &&
+      this.cameraCtrl.getMode() === 'helmet' &&
+      this.mirrorFrameTick % 2 === 0
+    ) {
+      const s = this.tmpSample;
+      const bp = this.bike.root.position;
+      this.mirrorCam.position.set(
+        bp.x + s.forward.x * 0.12,
+        bp.y + 1.38,
+        bp.z + s.forward.z * 0.12,
+      );
+      this.mirrorCam.lookAt(
+        bp.x - s.forward.x * 32,
+        bp.y + 1.24,
+        bp.z - s.forward.z * 32,
+      );
+      const prevStreaksVis = this.speedStreaks.visible;
+      this.bike.root.visible = false;
+      this.speedStreaks.visible = false;
+      this.renderer.setRenderTarget(this.mirrorTarget);
+      this.renderer.render(this.scene, this.mirrorCam);
+      this.renderer.setRenderTarget(null);
+      this.bike.root.visible = true;
+      this.speedStreaks.visible = prevStreaksVis;
     }
 
     this.renderer.render(this.scene, this.camera);
@@ -593,7 +687,30 @@ export class RideEngine {
     const baseAccel = onShoulder ? 5.2 : 11.8;
     const drag = onShoulder ? 0.96 : 0.992;
 
-    if (inp.throttle > 0.05) {
+    // Crash-fall animation state machine: tip onto side, slide briefly, then pick back up
+    const isFalling = this.crashFallTimer > 0;
+    let effectiveSteer = inp.steer;
+    if (isFalling) {
+      this.crashFallTimer = Math.max(0, this.crashFallTimer - dt);
+      const p = 1 - this.crashFallTimer / this.crashFallDuration;
+      const targetCrashLean =
+        p < 0.68 ? this.crashFallSide * 1.24 : 0;
+      const lerpRate = p < 0.68 ? 11.5 : 7.5;
+      this.crashLeanRad += (targetCrashLean - this.crashLeanRad) * Math.min(1, dt * lerpRate);
+      if (p < 0.68) {
+        effectiveSteer = 0;
+        this.speedMps *= Math.pow(0.9, dt * 60);
+        this.speedMps = Math.max(0, this.speedMps - 7.5 * dt);
+      }
+    } else if (Math.abs(this.crashLeanRad) > 0.001) {
+      this.crashLeanRad += (0 - this.crashLeanRad) * Math.min(1, dt * 10);
+    } else {
+      this.crashLeanRad = 0;
+    }
+
+    if (isFalling && 1 - this.crashFallTimer / this.crashFallDuration < 0.68) {
+      // No throttle acceleration while bike is lying down on the asphalt
+    } else if (inp.throttle > 0.05) {
       this.speedMps += baseAccel * inp.throttle * dt;
     } else if (inp.brake > 0.05) {
       this.speedMps -= 21 * inp.brake * dt;
@@ -609,7 +726,7 @@ export class RideEngine {
 
     // Steering responsiveness scales nicely with speed
     const steerAuthority = 4.2 + Math.min(5.2, this.speedMps * 0.22);
-    this.laneX += inp.steer * steerAuthority * dt;
+    this.laneX += effectiveSteer * steerAuthority * dt;
     const maxLane = ROAD_HALF_WIDTH + 1.35;
     this.laneX = Math.max(-maxLane, Math.min(maxLane, this.laneX));
 
@@ -618,7 +735,7 @@ export class RideEngine {
     this.wheelAngle += (this.speedMps / 0.32) * dt;
 
     // Smooth motorcycle lean & spring-damper suspension physics!
-    const targetLean = -inp.steer * (0.28 + Math.min(0.24, this.speedMps * 0.008));
+    const targetLean = -effectiveSteer * (0.28 + Math.min(0.24, this.speedMps * 0.008));
     this.leanRad += (targetLean - this.leanRad) * Math.min(1, dt * 10);
 
     // Longitudinal acceleration drives realistic brake-dive & throttle-squat pitch
@@ -692,6 +809,8 @@ export class RideEngine {
 
     // Update camera
     const speedRatio = Math.min(1, this.speedMps / (MAX_SPEED_KMH / 3.6));
+    const visualLean =
+      this.crashFallTimer > 0 ? this.crashLeanRad : this.leanRad + this.crashLeanRad;
     this.cameraCtrl.update(this.camera, {
       dt,
       elapsedSec: this.elapsedMs / 1000,
@@ -699,8 +818,8 @@ export class RideEngine {
       roadForward: this.tmpSample.forward,
       roadRight: this.tmpSample.right,
       speedRatio,
-      leanRad: this.leanRad,
-      steer: inp.steer,
+      leanRad: visualLean,
+      steer: effectiveSteer,
     });
 
     // Update procedural audio, neon underglow, motion blur streaks & live helmet-cam speedometer
@@ -711,7 +830,7 @@ export class RideEngine {
     this.audio.update(dt, rpmRatio, speedRatio, this.phase === 'playing');
 
     // Finish line check
-    if (this.distanceMeter >= this.totalDistanceMeter) {
+    if (this.phase === 'playing' && this.distanceMeter >= this.totalDistanceMeter) {
       this.finishRun();
     }
   }
@@ -725,13 +844,68 @@ export class RideEngine {
     this.combo = 0;
     this.lastNearMissMs = -Infinity;
     this.invulnerableUntilMs = this.elapsedMs + SCORING.INVULNERABILITY_MS;
-    // Recover from same place with brief slow-down, no crash limit
-    this.speedMps = Math.max(4, this.speedMps * 0.34);
+    this.crashFallSide = this.laneX >= 0 ? -1 : 1;
     this.suspVelY -= 1.35; // heavy suspension compression jolt on impact
     this.cameraCtrl.addShake(0.85);
     this.audio.playCrash();
-    this.showBanner('Crash! −500 medical, −300 repair', 'bad', 2400);
     this.callbacks.onCrash?.(Math.round(this.distanceMeter), Math.round(this.elapsedMs));
+
+    // Check whether deducting crash penalties dropped the score to 0 -> Game Over
+    const after = scoreRun(
+      this.runLog,
+      Math.min(this.totalDistanceMeter, Math.round(this.distanceMeter)),
+      false,
+    );
+    if (after.score <= 0) {
+      this.triggerGameOver();
+      return;
+    }
+
+    // Recover from same place after showing the bike fallen onto the asphalt
+    this.crashFallTimer = this.crashFallDuration;
+    this.speedMps = Math.max(0.8, this.speedMps * 0.16);
+    this.showBanner('Crash! −500 medical, −300 repair', 'bad', 2400);
+  }
+
+  private triggerGameOver(): void {
+    this.phase = 'gameover';
+    this.speedMps = 0;
+    this.crashFallTimer = this.crashFallDuration;
+    this.recentBanner = null;
+    this.bannerUntilMs = 0;
+
+    // Temporarily switch to Chase Cam so the fallen bike on the asphalt is clearly visible
+    if (this.cameraCtrl.getMode() === 'helmet') {
+      this.preGameOverCameraMode = 'helmet';
+      this.cameraCtrl.setMode('chase');
+      this.bike.setCharacterVisibility(false);
+    }
+
+    const result = scoreRun(
+      this.runLog,
+      Math.min(this.totalDistanceMeter, Math.round(this.distanceMeter)),
+      false,
+    );
+    const cameraUsed: 'helmet' | 'chase' | 'mixed' =
+      this.cameraUsage.size > 1
+        ? 'mixed'
+        : this.cameraUsage.has('helmet')
+          ? 'helmet'
+          : 'chase';
+
+    this.pushSnapshot();
+    this.callbacks.onGameOver?.({
+      score: result.score,
+      distanceMeter: Math.min(this.totalDistanceMeter, Math.round(this.distanceMeter)),
+      durationMs: Math.round(this.elapsedMs),
+      maxSpeedKmh: Math.round(this.maxSpeedKmh),
+      nearMisses: result.nearMisses,
+      crashCount: result.crashCount,
+      safeKm: result.safeKm,
+      runLog: [...this.runLog],
+      cameraUsed,
+      inputUsed: this.lastInputMode,
+    });
   }
 
   private handleNearMiss(): void {
@@ -794,10 +968,21 @@ export class RideEngine {
     // Motorcycle mesh faces -Z locally, so align -Z with forward tangent
     const yaw = Math.atan2(-s.forward.x, -s.forward.z);
     this.bike.root.rotation.set(0, yaw, 0);
-    this.bike.leanGroup.rotation.z = this.leanRad;
+    const totalLean =
+      this.crashFallTimer > 0 || this.phase === 'gameover'
+        ? this.crashLeanRad
+        : this.leanRad + this.crashLeanRad;
+    this.bike.leanGroup.rotation.z = totalLean;
+    // Slightly lift pivot when tipped flat so handlebars & exhaust rest cleanly on asphalt
+    const fallLift =
+      Math.abs(this.crashLeanRad) > 0.05
+        ? Math.abs(Math.sin(totalLean)) * 0.14
+        : 0;
+    this.bike.leanGroup.position.y = fallLift;
     this.bike.frontWheel.rotation.x = -this.wheelAngle;
     this.bike.rearWheel.rotation.x = -this.wheelAngle;
-    this.bike.handlebarGroup.rotation.y = this.leanRad * 0.45;
+    this.bike.handlebarGroup.rotation.y =
+      this.phase === 'gameover' ? this.crashFallSide * 0.38 : this.leanRad * 0.45;
   }
 
   private pushSnapshot(errorMessage?: string): void {
@@ -882,6 +1067,8 @@ export class RideEngine {
     }
     this.envHandle?.dispose();
     this.envHandle = null;
+    this.mirrorTarget?.dispose();
+    this.mirrorTarget = null;
     this.speedStreaks.geometry.dispose();
     this.speedStreaksMat.dispose();
     this.bike.dispose();
