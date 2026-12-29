@@ -1,7 +1,14 @@
 import * as THREE from 'three';
 import { TrackSpline, type RoadSample } from './road';
 
-export type VehicleKind = 'bus' | 'truck' | 'cng' | 'sedan' | 'microbus' | 'easybike';
+export type VehicleKind =
+  | 'bus'
+  | 'truck'
+  | 'cng'
+  | 'sedan'
+  | 'microbus'
+  | 'easybike'
+  | 'motorcycle';
 
 interface VehicleSpec {
   width: number;
@@ -54,6 +61,13 @@ const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
     speedMps: 17.5,
     colors: [0xf1f5f9, 0x94a3b8],
   },
+  motorcycle: {
+    width: 0.72,
+    height: 1.48,
+    length: 1.95,
+    speedMps: 14.2,
+    colors: [0x1e293b, 0x991b1b, 0x0f766e],
+  },
 };
 
 const SAME_DIR_LANES = [-4.0, -1.85]; // Left-hand traffic: player side (KEEP LEFT)
@@ -82,15 +96,42 @@ function createVehicleMesh(kind: VehicleKind, color: number): THREE.Group {
   const spec = VEHICLE_SPECS[kind];
   const group = new THREE.Group();
 
+  if (kind === 'motorcycle') {
+    const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 0.4, metalness: 0.35 });
+    const riderMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.8 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0x78553b, roughness: 0.8 });
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.9 });
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.42, 1.35), bodyMat);
+    frame.position.y = 0.56;
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.52, 0.28), riderMat);
+    torso.position.set(0, 1.05, -0.08);
+    torso.rotation.x = 0.22;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 10), skinMat);
+    head.position.set(0, 1.46, 0.02);
+    const wGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.12, 10);
+    wGeo.rotateZ(Math.PI / 2);
+    const fWheel = new THREE.Mesh(wGeo, tireMat);
+    fWheel.position.set(0, 0.28, 0.62);
+    const rWheel = new THREE.Mesh(wGeo, tireMat);
+    rWheel.position.set(0, 0.28, -0.62);
+    const hl = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18, 0.1, 0.06),
+      new THREE.MeshBasicMaterial({ color: 0xfef08a }),
+    );
+    hl.position.set(0, 0.78, 0.72);
+    group.add(frame, torso, head, fWheel, rWheel, hl);
+    return group;
+  }
+
   const bodyMat = new THREE.MeshStandardMaterial({
     color,
     roughness: 0.45,
     metalness: 0.2,
   });
   const glassMat = new THREE.MeshStandardMaterial({
-    color: 0x0f172a,
-    roughness: 0.12,
-    metalness: 0.78,
+    color: 0x334155, // realistic sky-tinted bus/car glass (not solid black)
+    roughness: 0.18,
+    metalness: 0.55,
   });
   const wheelMat = new THREE.MeshStandardMaterial({
     color: 0x18181b,
@@ -126,11 +167,19 @@ function createVehicleMesh(kind: VehicleKind, color: number): THREE.Group {
     group.add(cab);
   } else {
     const topBand = new THREE.Mesh(
-      new THREE.BoxGeometry(spec.width * 0.96, spec.height * 0.34, spec.length * 0.96),
+      new THREE.BoxGeometry(spec.width * 0.96, spec.height * 0.26, spec.length * 0.96),
       glassMat,
     );
-    topBand.position.set(0, lowerH + 0.34 + spec.height * 0.14, 0);
+    topBand.position.set(0, lowerH + 0.34 + spec.height * 0.12, 0);
     group.add(topBand);
+
+    // Matching colored roof cap above window band
+    const roofCap = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.width * 0.99, spec.height * 0.1, spec.length * 0.99),
+      bodyMat,
+    );
+    roofCap.position.set(0, lowerH + 0.34 + spec.height * 0.29, 0);
+    group.add(roofCap);
   }
 
   // Headlights (+Z in vehicle local space faces forward)
@@ -198,18 +247,20 @@ export class TrafficManager {
   private pickKind(direction: 1 | -1): VehicleKind {
     const r = Math.random();
     if (direction === 1) {
-      if (r < 0.26) return 'cng';
-      if (r < 0.46) return 'easybike';
-      if (r < 0.64) return 'sedan';
-      if (r < 0.8) return 'microbus';
-      if (r < 0.92) return 'bus';
+      if (r < 0.22) return 'motorcycle';
+      if (r < 0.42) return 'cng';
+      if (r < 0.58) return 'easybike';
+      if (r < 0.74) return 'sedan';
+      if (r < 0.86) return 'microbus';
+      if (r < 0.94) return 'bus';
       return 'truck';
     }
     // Oncoming mix
-    if (r < 0.24) return 'bus';
-    if (r < 0.45) return 'truck';
-    if (r < 0.66) return 'sedan';
-    if (r < 0.82) return 'microbus';
+    if (r < 0.2) return 'motorcycle';
+    if (r < 0.42) return 'bus';
+    if (r < 0.6) return 'truck';
+    if (r < 0.78) return 'sedan';
+    if (r < 0.9) return 'microbus';
     return 'cng';
   }
 

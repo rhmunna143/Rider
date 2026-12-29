@@ -137,19 +137,21 @@ export default function LandingPage() {
                 </p>
 
                 {/* Route milestone timeline */}
-                <ol className="mt-6 space-y-3 border-l-2 border-emerald-500/40 pl-4 text-sm">
+                <ol className="mt-6 space-y-2.5 border-l-2 border-emerald-500/40 pl-4 text-sm">
                   {[
-                    { km: '0.0', label: 'Mazampur Gate, Kushtia' },
-                    { km: '2.7', label: 'Mirpur Bazaar' },
-                    { km: '4.5', label: 'Sagorkhali Canal Bridge' },
-                    { km: '6.3', label: 'Gangni Highway Stand' },
-                    { km: '8.2', label: 'Amjhupi Mango Grove' },
+                    { km: '0.0', label: 'Kushtia Gate' },
+                    { km: '1.5', label: 'Mirpur' },
+                    { km: '2.9', label: 'Amla Bazar' },
+                    { km: '4.2', label: 'Khalishakundi' },
+                    { km: '5.6', label: 'Bamundi' },
+                    { km: '7.1', label: 'Gangni' },
+                    { km: '8.5', label: 'Amjhupi' },
                     { km: '10.0', label: 'Meherpur Finish Gate' },
-                  ].map((stop, idx) => (
+                  ].map((stop, idx, arr) => (
                     <li key={stop.label} className="relative flex items-center justify-between gap-3">
                       <span
                         className={`absolute -left-[22px] h-3 w-3 rounded-full border-2 border-[#0e1721] ${
-                          idx === 0 || idx === 5
+                          idx === 0 || idx === arr.length - 1
                             ? 'bg-emerald-400'
                             : 'bg-amber-400'
                         }`}

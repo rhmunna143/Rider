@@ -155,6 +155,8 @@ model Ticket {
   subject     String
   message     String
   metadata    Json?
+  emailStatus EmailStatus    @default(PENDING) // notification mail delivery status
+  emailError  String?
   replies     TicketReply[]
   createdAt   DateTime       @default(now())
   updatedAt   DateTime       @updatedAt
@@ -162,6 +164,7 @@ model Ticket {
   user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([status, category, createdAt(sort: Desc)])
+  @@index([emailStatus])
 }
 
 model TicketReply {

@@ -34,6 +34,66 @@ function getTransporter() {
   });
 }
 
+export interface SendTicketNotificationInput {
+  ticketCode: string;
+  category: string;
+  subject: string;
+  message: string;
+  senderName?: string | null;
+  senderEmail: string;
+}
+
+/**
+ * Attempts to notify the support inbox when a new feedback/bug ticket is saved.
+ * Ticket persistence NEVER depends on this succeeding — status is stored in DB.
+ */
+export async function sendTicketNotificationEmail(
+  input: SendTicketNotificationInput,
+): Promise<SendResult> {
+  const transporter = getTransporter();
+  if (!transporter) {
+    return {
+      sent: false,
+      error: 'SMTP credentials are not configured.',
+    };
+  }
+
+  const from =
+    process.env.SMTP_FROM?.trim() || 'Ride Support <support@rhmunna143.me>';
+  const to =
+    process.env.SMTP_NOTIFY_TO?.trim() ||
+    process.env.SMTP_USER?.trim() ||
+    from;
+  const mailSubject = `[Ride #${input.ticketCode}] New ${input.category}: ${input.subject}`;
+
+  const text = [
+    `New ticket received: #${input.ticketCode}`,
+    `Category: ${input.category}`,
+    `From: ${input.senderName || 'Guest Rider'} <${input.senderEmail}>`,
+    '',
+    input.message,
+    '',
+    '—',
+    'View and reply in /admin/tickets',
+  ].join('\n');
+
+  try {
+    await transporter.sendMail({
+      from,
+      to,
+      replyTo: input.senderEmail,
+      subject: mailSubject,
+      text,
+    });
+    return { sent: true };
+  } catch (err) {
+    return {
+      sent: false,
+      error: err instanceof Error ? err.message : 'SMTP delivery failed',
+    };
+  }
+}
+
 /**
  * Sends a ticket reply email via Nodemailer SMTP.
  * Subject format follows DETAILS_PPLAN.md: [Ride #TKT-XXXX] Re: <subject>

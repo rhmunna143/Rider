@@ -2,12 +2,16 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireAdmin } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
-import { sendTicketReplyEmail } from '@/lib/mailer';
+import {
+  sendTicketNotificationEmail,
+  sendTicketReplyEmail,
+} from '@/lib/mailer';
 
 const replySchema = z.object({
   body: z.string().trim().min(2).max(4000).optional(),
   status: z.enum(['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED']).optional(),
   retryReplyId: z.string().min(4).max(100).optional(),
+  retryNotification: z.boolean().optional(),
 });
 
 export async function POST(
@@ -44,6 +48,35 @@ export async function POST(
   }
 
   try {
+    // Support retrying the ticket's original support notification email
+    if (parsed.data.retryNotification) {
+      const mailResult = await sendTicketNotificationEmail({
+        ticketCode: ticket.ticketCode,
+        category: ticket.category,
+        subject: ticket.subject,
+        message: ticket.message,
+        senderName: ticket.senderName,
+        senderEmail: ticket.senderEmail,
+      });
+
+      const updatedTicket = await prisma.ticket.update({
+        where: { id: ticket.id },
+        data: {
+          emailStatus: mailResult.sent ? 'SENT' : 'FAILED',
+          emailError: mailResult.sent
+            ? null
+            : (mailResult.error ?? 'Mail delivery failed').slice(0, 300),
+        },
+        select: { id: true, emailStatus: true, emailError: true },
+      });
+
+      return NextResponse.json({
+        ticket: updatedTicket,
+        emailSent: mailResult.sent,
+        emailError: mailResult.error ?? null,
+      });
+    }
+
     // Support retrying a previously FAILED reply email without retyping
     if (parsed.data.retryReplyId) {
       const existingReply = await prisma.ticketReply.findUnique({

@@ -18,10 +18,21 @@ export interface TrackManifest {
   splinePoints: Array<{ x: number; y: number; z: number; bank?: number }>;
   checkpoints: Array<{ id: string; label: string; atMeter: number }>;
   landmarks: Array<{
-    type: 'gate' | 'tea_stall' | 'bridge' | 'bus_stop' | 'market';
+    type:
+      | 'gate'
+      | 'tea_stall'
+      | 'bridge'
+      | 'bus_stop'
+      | 'market'
+      | 'shop'
+      | 'school'
+      | 'hospital'
+      | 'mosque';
     atMeter: number;
     side: 'left' | 'right';
     label?: string;
+    subtitle?: string;
+    signColor?: string;
   }>;
   trafficDensity: number;
 }

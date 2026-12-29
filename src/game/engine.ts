@@ -98,6 +98,7 @@ export class RideEngine {
 
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene;
+  private skyDome: THREE.Mesh;
   private camera: THREE.PerspectiveCamera;
   private road: RoadStreamer;
   private traffic: TrafficManager;
@@ -159,8 +160,48 @@ export class RideEngine {
     this.totalDistanceMeter = options.manifest.distanceKm * 1000;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xdbeafe); // warm Bengal afternoon sky
-    this.scene.fog = new THREE.FogExp2(0xe0f2fe, 0.0022);
+    // Golden-hour hazy Kushtia–Meherpur sky & atmospheric mist (matched to Street View ref)
+    this.scene.background = new THREE.Color(0xebd9c1);
+    this.scene.fog = new THREE.FogExp2(0xe6dac9, 0.0020);
+
+    // Custom sky dome gradient with low golden afternoon sun haze
+    const skyGeo = new THREE.SphereGeometry(620, 24, 16);
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        topColor: { value: new THREE.Color(0xb6c7d8) },
+        midColor: { value: new THREE.Color(0xeae3d7) },
+        horizonColor: { value: new THREE.Color(0xf6dfbe) },
+        sunDir: { value: new THREE.Vector3(-0.08, 0.14, -1.0).normalize() },
+      },
+      vertexShader: `
+        varying vec3 vWorldDir;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldDir = normalize(position);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 topColor;
+        uniform vec3 midColor;
+        uniform vec3 horizonColor;
+        uniform vec3 sunDir;
+        varying vec3 vWorldDir;
+        void main() {
+          float h = clamp(vWorldDir.y, 0.0, 1.0);
+          vec3 col = mix(horizonColor, midColor, smoothstep(0.0, 0.24, h));
+          col = mix(col, topColor, smoothstep(0.24, 0.85, h));
+          float sunDot = max(dot(normalize(vWorldDir), sunDir), 0.0);
+          col += vec3(1.0, 0.94, 0.82) * pow(sunDot, 22.0) * 0.52;
+          col += vec3(1.0, 0.98, 0.92) * pow(sunDot, 160.0) * 0.9;
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    this.skyDome = new THREE.Mesh(skyGeo, skyMat);
+    this.scene.add(this.skyDome);
 
     const width = Math.max(320, this.container.clientWidth || window.innerWidth);
     const height = Math.max(240, this.container.clientHeight || window.innerHeight);
@@ -180,12 +221,12 @@ export class RideEngine {
 
     this.audio = new GameAudio(options.muted);
 
-    // Lighting — golden-hour Bangladeshi highway warmth
-    const hemi = new THREE.HemisphereLight(0xfef9c3, 0x365314, 0.95);
+    // Lighting — soft golden-hour sunlight + warm rear fill so trees & gates never render as flat black silhouettes
+    const hemi = new THREE.HemisphereLight(0xfff5e4, 0x5c6b3d, 1.45);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xfff7ed, 1.45);
-    sun.position.set(80, 120, 60);
+    const sun = new THREE.DirectionalLight(0xffedd0, 1.4);
+    sun.position.set(-40, 62, -160);
     sun.castShadow = options.graphicsPreset === 'high';
     if (sun.castShadow) {
       sun.shadow.mapSize.set(1024, 1024);
@@ -193,6 +234,10 @@ export class RideEngine {
       sun.shadow.camera.far = 260;
     }
     this.scene.add(sun);
+
+    const fill = new THREE.DirectionalLight(0xfff3dc, 0.9);
+    fill.position.set(35, 55, 110);
+    this.scene.add(fill);
 
     this.road = new RoadStreamer(this.scene, this.manifest, this.graphicsPreset);
     this.traffic = new TrafficManager(
@@ -277,11 +322,11 @@ export class RideEngine {
 
     const fogDensity =
       this.graphicsPreset === 'low'
-        ? 0.0044
+        ? 0.0038
         : this.graphicsPreset === 'balanced'
-          ? 0.0029
-          : 0.0021;
-    this.scene.fog = new THREE.FogExp2(0xe0f2fe, fogDensity);
+          ? 0.0024
+          : 0.0018;
+    this.scene.fog = new THREE.FogExp2(0xe8dac6, fogDensity);
     this.road.setPreset(this.graphicsPreset);
   }
 
@@ -587,8 +632,9 @@ export class RideEngine {
       steer: inp.steer,
     });
 
-    // Update procedural audio
+    // Update procedural audio & live helmet-cam digital speedometer
     const rpmRatio = Math.min(1, ((speedKmh % 36) / 36) * 0.45 + speedRatio * 0.55);
+    this.bike.updateDash(speedKmh, rpmRatio);
     this.audio.update(dt, rpmRatio, speedRatio, this.phase === 'playing');
 
     // Finish line check
@@ -669,6 +715,8 @@ export class RideEngine {
     this.bike.root.position
       .copy(s.position)
       .addScaledVector(s.right, this.laneX);
+    // Keep sky dome centered on rider so horizon haze & sun glow stay consistent
+    this.skyDome.position.copy(s.position);
     // Motorcycle mesh faces -Z locally, so align -Z with forward tangent
     const yaw = Math.atan2(-s.forward.x, -s.forward.z);
     this.bike.root.rotation.set(0, yaw, 0);

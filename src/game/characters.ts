@@ -12,6 +12,7 @@ export interface BikeRig {
   blinkMaterials: THREE.MeshStandardMaterial[];
   setCharacterVisibility: (helmetCam: boolean) => void;
   setCharacter: (character: RiderCharacter) => void;
+  updateDash: (speedKmh: number, rpmRatio: number) => void;
 }
 
 function createWheel(radius: number, width: number, tireMat: THREE.Material, rimMat: THREE.Material): THREE.Group {
@@ -345,26 +346,75 @@ export function createBikeRig(initialCharacter: RiderCharacter): BikeRig {
     handlebarGroup.add(mirror);
   }
 
-  // Instrument cluster (digital dash glow in helmet cam)
+  // Live digital instrument cluster (renders real KM/H + RPM bar in helmet cam!)
   const dash = new THREE.Mesh(
-    new THREE.BoxGeometry(0.22, 0.11, 0.05),
+    new THREE.BoxGeometry(0.24, 0.12, 0.05),
     frameMat,
   );
   dash.position.set(0, 0.06, -0.1);
   dash.rotation.x = -0.5;
   handlebarGroup.add(dash);
 
-  const screenMat = new THREE.MeshStandardMaterial({
-    color: 0x0f172a,
-    emissive: 0x10b981,
-    emissiveIntensity: 0.65,
-    roughness: 0.1,
-  });
+  const dashCanvas = document.createElement('canvas');
+  dashCanvas.width = 256;
+  dashCanvas.height = 128;
+  const dashCtx = dashCanvas.getContext('2d');
+  const dashTex = new THREE.CanvasTexture(dashCanvas);
+  dashTex.colorSpace = THREE.SRGBColorSpace;
+  let lastDashKey = '';
+
+  const renderDash = (speedKmh: number, rpmRatio: number) => {
+    const s = Math.max(0, Math.round(speedKmh));
+    const rpmBlocks = Math.round(Math.max(0, Math.min(1, rpmRatio)) * 12);
+    const key = `${s}-${rpmBlocks}`;
+    if (!dashCtx || key === lastDashKey) return;
+    lastDashKey = key;
+
+    dashCtx.fillStyle = '#07111a';
+    dashCtx.fillRect(0, 0, 256, 128);
+    dashCtx.strokeStyle = '#10b981';
+    dashCtx.lineWidth = 4;
+    dashCtx.strokeRect(4, 4, 248, 120);
+
+    // RPM segments along top
+    for (let i = 0; i < 12; i += 1) {
+      dashCtx.fillStyle =
+        i < rpmBlocks
+          ? i >= 9
+            ? '#ef4444'
+            : i >= 6
+              ? '#f59e0b'
+              : '#10b981'
+          : '#1e293b';
+      dashCtx.fillRect(16 + i * 19, 16, 15, 16);
+    }
+
+    // Digital speed readout
+    dashCtx.fillStyle = '#f8fafc';
+    dashCtx.font = 'bold 58px monospace';
+    dashCtx.textAlign = 'center';
+    dashCtx.textBaseline = 'middle';
+    dashCtx.fillText(String(s).padStart(3, ' '), 106, 74);
+
+    dashCtx.fillStyle = '#34d399';
+    dashCtx.font = 'bold 20px sans-serif';
+    dashCtx.fillText('KM/H', 202, 82);
+
+    const gear = s === 0 ? 'N' : s < 28 ? '1' : s < 52 ? '2' : s < 82 ? '3' : s < 114 ? '4' : '5';
+    dashCtx.fillStyle = '#fbbf24';
+    dashCtx.font = 'bold 22px monospace';
+    dashCtx.fillText(`G${gear}`, 202, 54);
+
+    dashTex.needsUpdate = true;
+  };
+  renderDash(0, 0);
+
+  const screenMat = new THREE.MeshBasicMaterial({ map: dashTex });
   const dashScreen = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.18, 0.075),
+    new THREE.PlaneGeometry(0.2, 0.095),
     screenMat,
   );
-  dashScreen.position.set(0, 0.068, -0.073);
+  dashScreen.position.set(0, 0.068, -0.072);
   dashScreen.rotation.x = -0.5;
   handlebarGroup.add(dashScreen);
 
@@ -417,6 +467,9 @@ export function createBikeRig(initialCharacter: RiderCharacter): BikeRig {
     },
     setCharacter(character: RiderCharacter) {
       mountCharacter(character);
+    },
+    updateDash(speedKmh: number, rpmRatio: number) {
+      renderDash(speedKmh, rpmRatio);
     },
   };
 

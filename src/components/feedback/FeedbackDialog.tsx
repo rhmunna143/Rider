@@ -143,7 +143,9 @@ export function FeedbackDialog({
                 {ticketCode}
               </p>
               <p className="text-xs text-slate-300">
-                Save this code for reference. Replies will be sent to{' '}
+                Save this code for reference. Your ticket is stored in our
+                database and visible in the admin queue even if email delivery
+                is delayed. Replies go to{' '}
                 <span className="font-medium text-white">{senderEmail}</span>.
               </p>
               <button

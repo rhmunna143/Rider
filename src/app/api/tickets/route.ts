@@ -4,6 +4,7 @@ import { getCurrentDbUser } from '@/lib/auth';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { extractEphemeralRateKey } from '@/lib/geo';
 import { verifyTurnstileToken } from '@/lib/turnstile';
+import { sendTicketNotificationEmail } from '@/lib/mailer';
 import { ticketCreateSchema } from '@/lib/validation';
 
 async function generateTicketCode(): Promise<string> {
@@ -56,7 +57,10 @@ export async function POST(req: Request) {
 
   if (!isDatabaseConfigured()) {
     return NextResponse.json(
-      { error: 'Database is not configured yet. Please configure DATABASE_URL to store tickets.' },
+      {
+        error:
+          'Database is not configured yet. Please configure DATABASE_URL to store tickets.',
+      },
       { status: 503 },
     );
   }
@@ -64,27 +68,64 @@ export async function POST(req: Request) {
   const session = await getCurrentDbUser();
 
   try {
+    // 1. ALWAYS persist ticket to PostgreSQL FIRST regardless of mail delivery
     const ticketCode = await generateTicketCode();
-    const ticket = await prisma.ticket.create({
+    const created = await prisma.ticket.create({
       data: {
         ticketCode,
         userId: session?.user.id ?? null,
-        senderName: parsed.data.senderName ?? session?.user.name ?? 'Guest Rider',
+        senderName:
+          parsed.data.senderName ?? session?.user.name ?? 'Guest Rider',
         senderEmail: parsed.data.senderEmail,
         category: parsed.data.category,
         subject: parsed.data.subject,
         message: parsed.data.message,
         metadata: parsed.data.metadata ?? undefined,
+        emailStatus: 'PENDING',
       },
       select: {
         id: true,
         ticketCode: true,
         status: true,
+        emailStatus: true,
         createdAt: true,
       },
     });
 
-    return NextResponse.json({ ticket }, { status: 201 });
+    // 2. Best-effort support notification email; failures are recorded, never dropped
+    const mailResult = await sendTicketNotificationEmail({
+      ticketCode: created.ticketCode,
+      category: parsed.data.category,
+      subject: parsed.data.subject,
+      message: parsed.data.message,
+      senderName: parsed.data.senderName ?? session?.user.name ?? 'Guest Rider',
+      senderEmail: parsed.data.senderEmail,
+    });
+
+    const updated = await prisma.ticket.update({
+      where: { id: created.id },
+      data: {
+        emailStatus: mailResult.sent ? 'SENT' : 'FAILED',
+        emailError: mailResult.sent
+          ? null
+          : (mailResult.error ?? 'Mail delivery failed').slice(0, 300),
+      },
+      select: {
+        id: true,
+        ticketCode: true,
+        status: true,
+        emailStatus: true,
+        createdAt: true,
+      },
+    });
+
+    return NextResponse.json(
+      {
+        ticket: updated,
+        emailDelivered: mailResult.sent,
+      },
+      { status: 201 },
+    );
   } catch (err) {
     console.error('Create ticket error:', err);
     return NextResponse.json(
