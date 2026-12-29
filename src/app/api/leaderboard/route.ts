@@ -101,6 +101,16 @@ export async function GET(req: Request) {
     });
   } catch (err) {
     console.error('Leaderboard query error:', err);
+    const code = (err as { code?: string } | null)?.code;
+    if (code === 'P2021') {
+      return NextResponse.json(
+        {
+          error:
+            'Database tables are not pushed yet. Set DIRECT_URL in .env to your real Postgres direct connection URL and run pnpm db:push.',
+        },
+        { status: 503 },
+      );
+    }
     return NextResponse.json(
       { error: 'Failed to load leaderboard.' },
       { status: 500 },

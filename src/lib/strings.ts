@@ -74,7 +74,7 @@ export const strings = {
     bio: 'Building fast, accessible browser experiences grounded in real Bangladeshi roads and everyday life.',
     links: {
       portfolio: 'https://munna-dev.web.app',
-      site: 'https://rhmunna143.me',
+      site: 'https://rabbihaque.dev',
       github: 'https://github.com/rhmunna143',
     },
   },

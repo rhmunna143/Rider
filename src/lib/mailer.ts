@@ -59,7 +59,7 @@ export async function sendTicketNotificationEmail(
   }
 
   const from =
-    process.env.SMTP_FROM?.trim() || 'Ride Support <support@rhmunna143.me>';
+    process.env.SMTP_FROM?.trim() || 'Ride Support <support@rabbihaque.dev>';
   const to =
     process.env.SMTP_NOTIFY_TO?.trim() ||
     process.env.SMTP_USER?.trim() ||
@@ -110,7 +110,7 @@ export async function sendTicketReplyEmail(
   }
 
   const from =
-    process.env.SMTP_FROM?.trim() || 'Ride Support <support@rhmunna143.me>';
+    process.env.SMTP_FROM?.trim() || 'Ride Support <support@rabbihaque.dev>';
   const mailSubject = `[Ride #${input.ticketCode}] Re: ${input.subject}`;
   const greeting = input.senderName ? `Hi ${input.senderName},` : 'Hello,';
 

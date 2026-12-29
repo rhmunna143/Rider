@@ -6,6 +6,7 @@ import { Bike, Menu, Shield, Trophy, User, X } from 'lucide-react';
 import { useState } from 'react';
 import { strings } from '@/lib/strings';
 import { cn } from '@/lib/utils';
+import { HeaderAuth } from '@/components/common/HeaderAuth';
 
 const NAV_LINKS = [
   { href: '/play', label: strings.nav.play, icon: Bike },
@@ -65,6 +66,7 @@ export function SiteHeader() {
         </nav>
 
         <div className="flex items-center gap-2">
+          <HeaderAuth />
           <Link
             href="/play"
             className="hidden items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 shadow-md shadow-emerald-500/25 transition hover:bg-emerald-400 sm:inline-flex"

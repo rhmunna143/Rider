@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { Ban, CheckCircle, Flag, Search, ShieldAlert, Trash2 } from 'lucide-react';
-import { formatDuration, formatNumber } from '@/lib/utils';
+import { formatDuration, formatNumber, safeParseJson } from '@/lib/utils';
 
 interface AdminUserRun {
   id: string;
@@ -47,10 +47,16 @@ export function AdminUsersClient() {
 
     try {
       const res = await fetch(`/api/admin/users?${qs.toString()}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Admin access required.');
-      setUsers(data.users ?? []);
-      setCurrentRole(data.currentAdminRole ?? 'ADMIN');
+      const data = await safeParseJson<{
+        users?: AdminUserRow[];
+        currentAdminRole?: 'USER' | 'ADMIN' | 'SUPERADMIN';
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data?.error || `Admin access required (${res.status}).`);
+      }
+      setUsers(data?.users ?? []);
+      setCurrentRole(data?.currentAdminRole ?? 'ADMIN');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load users.');
     } finally {

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Award, MapPin, ShieldCheck, Trophy, Users } from 'lucide-react';
 import { BANGLADESH_DISTRICTS } from '@/lib/districts';
-import { cn, formatDuration, formatNumber } from '@/lib/utils';
+import { cn, formatDuration, formatNumber, safeParseJson } from '@/lib/utils';
 
 interface LeaderboardRow {
   rank: number;
@@ -60,9 +60,16 @@ export function LeaderboardClient() {
 
     fetch(`/api/leaderboard?${qs.toString()}`)
       .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to load board');
-        return data;
+        const data = await safeParseJson<{
+          entries?: LeaderboardRow[];
+          rankedPlayerCount?: number;
+          configured?: boolean;
+          error?: string;
+        }>(res);
+        if (!res.ok) {
+          throw new Error(data?.error || `Failed to load leaderboard (${res.status}).`);
+        }
+        return data ?? {};
       })
       .then((data) => {
         if (!active) return;

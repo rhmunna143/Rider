@@ -56,3 +56,19 @@ export function getBrowserLabel(): string {
   if (ua.includes('Safari/') && !ua.includes('Chrome/')) return 'Safari';
   return 'Other';
 }
+
+/**
+ * Parses a Fetch Response safely as JSON without throwing "Unexpected end of JSON input"
+ * when an upstream proxy, middleware, or error page returns an empty/non-JSON body.
+ */
+export async function safeParseJson<T = Record<string, unknown>>(
+  res: Response,
+): Promise<T | null> {
+  const text = await res.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}

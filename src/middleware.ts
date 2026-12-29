@@ -1,13 +1,11 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { clerkMiddleware, createRouteMatcher } from '@clerk/nextjs/server';
 
-const isProtectedRoute = createRouteMatcher([
+// Only protect HTML page routes in middleware so API fetches always return clean
+// JSON 401/403/503 from their route handlers instead of empty Clerk redirects.
+const isProtectedPage = createRouteMatcher([
   '/admin(.*)',
   '/profile(.*)',
-  '/api/admin(.*)',
-  '/api/sync(.*)',
-  '/api/runs(.*)',
-  '/api/profile(.*)',
 ]);
 
 const hasClerkKeys = Boolean(
@@ -16,15 +14,13 @@ const hasClerkKeys = Boolean(
 );
 
 const clerkHandler = clerkMiddleware(async (auth, req) => {
-  if (isProtectedRoute(req)) {
+  if (isProtectedPage(req)) {
     await auth.protect();
   }
 });
 
 export default function middleware(req: NextRequest, event: unknown) {
   if (!hasClerkKeys) {
-    // Allow guest preview and public APIs to work cleanly when Clerk keys are
-    // not configured in local dev; protected API handlers still enforce 401/503.
     return NextResponse.next();
   }
   return clerkHandler(req, event as never);

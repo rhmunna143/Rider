@@ -2,6 +2,7 @@ import Link from 'next/link';
 import {
   ArrowRight,
   Bike,
+  CloudUpload,
   Compass,
   ExternalLink,
   Gauge,
@@ -68,6 +69,14 @@ export default function LandingPage() {
                   <Bike className="h-5 w-5" aria-hidden="true" />
                   Play Now
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+
+                <Link
+                  href="/sign-in"
+                  className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/45 bg-emerald-500/10 px-5 py-3.5 text-sm font-semibold text-emerald-200 transition hover:bg-emerald-500/20"
+                >
+                  <CloudUpload className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                  Login to Save Scores
                 </Link>
 
                 <Link
@@ -172,6 +181,41 @@ export default function LandingPage() {
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </Link>
               </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Cloud Save Encouragement Band */}
+        <section className="mx-auto max-w-7xl px-4 pt-12 sm:px-6">
+          <div className="flex flex-col items-start justify-between gap-6 rounded-2xl border border-emerald-500/35 bg-gradient-to-r from-emerald-950/70 via-slate-900/90 to-slate-900/80 p-6 sm:p-8 md:flex-row md:items-center">
+            <div className="max-w-2xl">
+              <p className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-emerald-400">
+                <CloudUpload className="h-4 w-4" aria-hidden="true" />
+                Save Your Progress Permanently
+              </p>
+              <h2 className="mt-2 font-[family-name:var(--font-space-grotesk)] text-2xl font-bold text-white">
+                Log in so your scores always save to the cloud
+              </h2>
+              <p className="mt-1.5 text-sm text-slate-300">
+                Guests can ride right away, but clearing browser data loses your
+                best times. Sign in or create a free account to back up every
+                run to the cloud and compete on national and 64-district
+                leaderboards.
+              </p>
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-2.5">
+              <Link
+                href="/sign-up"
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-slate-950 transition hover:bg-emerald-400"
+              >
+                Create Free Account
+              </Link>
+              <Link
+                href="/sign-in"
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-600 bg-slate-900 px-5 py-3 text-sm font-semibold text-white transition hover:border-emerald-400/60"
+              >
+                Sign In
+              </Link>
             </div>
           </div>
         </section>
@@ -417,7 +461,7 @@ export default function LandingPage() {
                 rel="noreferrer"
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:border-emerald-500/60"
               >
-                rhmunna143.me
+                rabbihaque.dev
                 <ExternalLink className="h-3 w-3 opacity-60" />
               </a>
               <a

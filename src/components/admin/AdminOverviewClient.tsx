@@ -9,7 +9,7 @@ import {
   TrendingUp,
   Users,
 } from 'lucide-react';
-import { formatDhakaDate } from '@/lib/utils';
+import { formatDhakaDate, safeParseJson } from '@/lib/utils';
 
 interface AdminStatsPayload {
   timezone: string;
@@ -39,9 +39,17 @@ export function AdminOverviewClient() {
   useEffect(() => {
     fetch('/api/admin/stats')
       .then(async (res) => {
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error || 'Admin access required.');
-        return json as AdminStatsPayload;
+        const json = await safeParseJson<AdminStatsPayload & { error?: string }>(res);
+        if (!res.ok) {
+          throw new Error(
+            json?.error ||
+              (res.status === 401
+                ? 'Please sign in with an ADMIN or SUPERADMIN account.'
+                : `Unable to load admin overview (${res.status}).`),
+          );
+        }
+        if (!json) throw new Error('Server returned an empty response.');
+        return json;
       })
       .then((json) => setData(json))
       .catch((err) =>

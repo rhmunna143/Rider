@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { Mail, MailWarning, RefreshCw, Search, Send } from 'lucide-react';
-import { formatDhakaDate } from '@/lib/utils';
+import { formatDhakaDate, safeParseJson } from '@/lib/utils';
 
 interface TicketReplyRow {
   id: string;
@@ -50,10 +50,16 @@ export function AdminTicketsClient() {
 
     try {
       const res = await fetch(`/api/admin/tickets?${qs.toString()}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Admin access required.');
-      setTickets(data.tickets ?? []);
-      if (data.summary) setSummary(data.summary);
+      const data = await safeParseJson<{
+        tickets?: AdminTicketRow[];
+        summary?: { totalCount: number; failedMailCount: number; openCount: number };
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data?.error || `Admin access required (${res.status}).`);
+      }
+      setTickets(data?.tickets ?? []);
+      if (data?.summary) setSummary(data.summary);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load tickets.');
     } finally {

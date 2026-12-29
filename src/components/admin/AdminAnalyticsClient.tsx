@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { safeParseJson } from '@/lib/utils';
 
 interface AnalyticsData {
   timezone: string;
@@ -49,9 +50,12 @@ export function AdminAnalyticsClient() {
   useEffect(() => {
     fetch('/api/admin/stats')
       .then(async (res) => {
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error || 'Admin access required.');
-        return json as AnalyticsData;
+        const json = await safeParseJson<AnalyticsData & { error?: string }>(res);
+        if (!res.ok) {
+          throw new Error(json?.error || `Admin access required (${res.status}).`);
+        }
+        if (!json) throw new Error('Server returned an empty response.');
+        return json;
       })
       .then((json) => setData(json))
       .catch((err) => setError(err instanceof Error ? err.message : 'Unable to load analytics.'))
