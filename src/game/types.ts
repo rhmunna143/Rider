@@ -79,6 +79,8 @@ export interface GameSnapshot {
   cameraMode: CameraMode;
   controlMode: ControlMode;
   tiltAngleDeg: number;
+  tiltSensorActive: boolean;
+  tiltSource: 'orientation' | 'motion' | 'none';
   maxSpeedKmh: number;
   nextLandmarkLabel: string | null;
   nextLandmarkDistance: number | null;

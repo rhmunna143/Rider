@@ -771,6 +771,8 @@ export class RideEngine {
       cameraMode: this.cameraCtrl.getMode(),
       controlMode: this.input.getMode(),
       tiltAngleDeg: this.input.getTiltAngleDeg(),
+      tiltSensorActive: this.input.isTiltSensorActive(),
+      tiltSource: this.input.getTiltSource(),
       maxSpeedKmh: Math.round(this.maxSpeedKmh),
       nextLandmarkLabel: nextLm?.label ?? null,
       nextLandmarkDistance: nextLm ? Math.max(0, Math.round(nextLm.atMeter - this.distanceMeter)) : null,

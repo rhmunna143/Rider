@@ -3,43 +3,79 @@ import type { ControlMode, NormalizedInput } from './types';
 export interface TiltSupportStatus {
   supported: boolean;
   needsPermission: boolean;
+  secureContext: boolean;
 }
 
-const TILT_MAX_DEG = 28; // ±25-30°
-const TILT_DEAD_ZONE_DEG = 2.5; // 2-3°
-const TILT_SMOOTHING = 0.22;
+const TILT_MAX_DEG = 22; // snappy responsive tilt steering range
+const TILT_DEAD_ZONE_DEG = 2.0; // crisp center dead zone
+const TILT_SMOOTHING = 0.34;
+const GRAVITY = 9.81;
 
 export function detectTiltSupport(): TiltSupportStatus {
   if (typeof window === 'undefined') {
-    return { supported: false, needsPermission: false };
+    return { supported: false, needsPermission: false, secureContext: false };
   }
-  const hasEvent = 'DeviceOrientationEvent' in window;
-  if (!hasEvent) return { supported: false, needsPermission: false };
+  const hasOrientation = 'DeviceOrientationEvent' in window;
+  const hasMotion = 'DeviceMotionEvent' in window;
   const DOE = window.DeviceOrientationEvent as unknown as {
     requestPermission?: () => Promise<'granted' | 'denied'>;
   };
   return {
-    supported: true,
+    supported: hasOrientation || hasMotion,
     needsPermission: typeof DOE?.requestPermission === 'function',
+    secureContext: Boolean(window.isSecureContext),
   };
 }
 
-export async function requestTiltPermission(): Promise<'granted' | 'denied' | 'unsupported'> {
-  if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) {
-    return 'unsupported';
-  }
+export async function requestTiltPermission(): Promise<
+  'granted' | 'denied' | 'unsupported'
+> {
+  if (typeof window === 'undefined') return 'unsupported';
+  const hasOrientation = 'DeviceOrientationEvent' in window;
+  const hasMotion = 'DeviceMotionEvent' in window;
+  if (!hasOrientation && !hasMotion) return 'unsupported';
+
+  // Request iOS Safari DeviceOrientationEvent permission when required (must run in user gesture)
   const DOE = window.DeviceOrientationEvent as unknown as {
     requestPermission?: () => Promise<'granted' | 'denied'>;
   };
-  if (typeof DOE?.requestPermission !== 'function') {
-    return 'granted';
+  if (typeof DOE?.requestPermission === 'function') {
+    try {
+      const res = await DOE.requestPermission();
+      return res === 'granted' ? 'granted' : 'denied';
+    } catch {
+      return 'denied';
+    }
   }
-  try {
-    const res = await DOE.requestPermission();
-    return res === 'granted' ? 'granted' : 'denied';
-  } catch {
-    return 'denied';
+
+  // Some browsers gate DeviceMotionEvent separately
+  const DME = window.DeviceMotionEvent as unknown as {
+    requestPermission?: () => Promise<'granted' | 'denied'>;
+  };
+  if (typeof DME?.requestPermission === 'function') {
+    try {
+      const res = await DME.requestPermission();
+      return res === 'granted' ? 'granted' : 'denied';
+    } catch {
+      return 'denied';
+    }
   }
+
+  // Android Chrome grants motion/orientation automatically on HTTPS origins
+  return 'granted';
+}
+
+function getScreenAngle(): number {
+  if (typeof window === 'undefined') return 0;
+  const sAngle = window.screen?.orientation?.angle;
+  if (typeof sAngle === 'number') return ((sAngle % 360) + 360) % 360;
+  const legacy = (window as unknown as { orientation?: number }).orientation;
+  if (typeof legacy === 'number') return ((legacy % 360) + 360) % 360;
+  return 0;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
 }
 
 export class GameInputController {
@@ -54,6 +90,9 @@ export class GameInputController {
   private lastRawTiltDeg = 0;
   private smoothedTiltSteer = 0;
   private tiltListening = false;
+  private orientationActive = false;
+  private motionActive = false;
+  private activeTiltSource: 'orientation' | 'motion' | 'none' = 'none';
 
   private pendingCameraToggle = false;
   private pendingPauseToggle = false;
@@ -65,7 +104,9 @@ export class GameInputController {
     onPause?: () => void,
   ) {
     this.mode = initialMode;
-    this.calibrationOffsetDeg = initialCalibrationDeg;
+    this.calibrationOffsetDeg = Number.isFinite(initialCalibrationDeg)
+      ? clamp(initialCalibrationDeg, -25, 25)
+      : 0;
     this.onPauseCallback = onPause ?? null;
   }
 
@@ -90,6 +131,10 @@ export class GameInputController {
   public setMode(mode: ControlMode): void {
     this.mode = mode;
     if (mode === 'tilt') {
+      this.orientationActive = false;
+      this.motionActive = false;
+      this.activeTiltSource = 'none';
+      this.smoothedTiltSteer = 0;
       this.startTiltListener();
     } else {
       this.stopTiltListener();
@@ -104,18 +149,26 @@ export class GameInputController {
     return this.lastRawTiltDeg - this.calibrationOffsetDeg;
   }
 
+  public getTiltSource(): 'orientation' | 'motion' | 'none' {
+    return this.activeTiltSource;
+  }
+
+  public isTiltSensorActive(): boolean {
+    return this.orientationActive || this.motionActive;
+  }
+
   public getCalibrationOffsetDeg(): number {
     return this.calibrationOffsetDeg;
   }
 
   public calibrateTilt(): number {
-    this.calibrationOffsetDeg = this.lastRawTiltDeg;
+    this.calibrationOffsetDeg = clamp(this.lastRawTiltDeg, -35, 35);
     this.smoothedTiltSteer = 0;
     return this.calibrationOffsetDeg;
   }
 
   public setCalibrationOffset(deg: number): void {
-    this.calibrationOffsetDeg = deg;
+    this.calibrationOffsetDeg = Number.isFinite(deg) ? clamp(deg, -35, 35) : 0;
   }
 
   public setTouchState(partial: {
@@ -146,7 +199,6 @@ export class GameInputController {
     let brake = 0;
     let horn = this.touchHorn;
 
-    // Keyboard reading
     const kLeft = this.keys.has('KeyA') || this.keys.has('ArrowLeft');
     const kRight = this.keys.has('KeyD') || this.keys.has('ArrowRight');
     const kUp = this.keys.has('KeyW') || this.keys.has('ArrowUp');
@@ -159,7 +211,9 @@ export class GameInputController {
 
     if (this.mode === 'tilt' && !keyboardActive) {
       steer = this.smoothedTiltSteer;
-      throttle = this.touchThrottle > 0 ? this.touchThrottle : 1; // auto-throttle unless braking on tilt
+      // Auto-throttle in tilt mode unless player presses Brake; touch steer acts as backup
+      if (steer === 0 && this.touchSteer !== 0) steer = this.touchSteer;
+      throttle = this.touchThrottle > 0 ? this.touchThrottle : 1;
       brake = this.touchBrake;
       if (brake > 0.1) throttle = 0;
     } else if (this.mode === 'touch' && !keyboardActive) {
@@ -171,7 +225,6 @@ export class GameInputController {
       if (kRight) steer += 1;
       if (kUp) throttle = 1;
       if (kDown) brake = 1;
-      // Allow simultaneous touch fallback if user taps buttons
       if (steer === 0 && this.touchSteer !== 0) steer = this.touchSteer;
       if (throttle === 0 && this.touchThrottle > 0) throttle = this.touchThrottle;
       if (brake === 0 && this.touchBrake > 0) brake = this.touchBrake;
@@ -185,44 +238,16 @@ export class GameInputController {
       : this.mode;
 
     return {
-      steer: Math.max(-1, Math.min(1, steer)),
-      throttle: Math.max(0, Math.min(1, throttle)),
-      brake: Math.max(0, Math.min(1, brake)),
+      steer: clamp(steer, -1, 1),
+      throttle: clamp(throttle, 0, 1),
+      brake: clamp(brake, 0, 1),
       horn,
       cameraToggle,
       mode: effectiveMode,
     };
   }
 
-  private startTiltListener(): void {
-    if (this.tiltListening || typeof window === 'undefined') return;
-    window.addEventListener('deviceorientation', this.handleOrientation);
-    this.tiltListening = true;
-  }
-
-  private stopTiltListener(): void {
-    if (!this.tiltListening || typeof window === 'undefined') return;
-    window.removeEventListener('deviceorientation', this.handleOrientation);
-    this.tiltListening = false;
-  }
-
-  private handleOrientation = (e: DeviceOrientationEvent): void => {
-    const orientationAngle =
-      (window.screen?.orientation?.angle ??
-        (window as unknown as { orientation?: number }).orientation ??
-        0) as number;
-
-    let rawDeg = 0;
-    if (orientationAngle === 90) {
-      rawDeg = e.beta ?? 0;
-    } else if (orientationAngle === -90 || orientationAngle === 270) {
-      rawDeg = -(e.beta ?? 0);
-    } else if (orientationAngle === 180) {
-      rawDeg = -(e.gamma ?? 0);
-    } else {
-      rawDeg = e.gamma ?? 0;
-    }
-
+  private applyTiltDeg(rawDeg: number): void {
     this.lastRawTiltDeg = rawDeg;
     const adjusted = rawDeg - this.calibrationOffsetDeg;
 
@@ -238,6 +263,85 @@ export class GameInputController {
 
     this.smoothedTiltSteer +=
       (target - this.smoothedTiltSteer) * TILT_SMOOTHING;
+  }
+
+  private startTiltListener(): void {
+    if (this.tiltListening || typeof window === 'undefined') return;
+    // Attach ALL three motion/orientation APIs for maximum Android Chrome compatibility:
+    // many budget/mid-range Android phones only report accelerometer (devicemotion) or
+    // deviceorientationabsolute when gyroscope gamma/beta are null.
+    window.addEventListener('deviceorientation', this.handleOrientation, true);
+    window.addEventListener(
+      'deviceorientationabsolute',
+      this.handleOrientation,
+      true,
+    );
+    window.addEventListener('devicemotion', this.handleDeviceMotion, true);
+    this.tiltListening = true;
+  }
+
+  private stopTiltListener(): void {
+    if (!this.tiltListening || typeof window === 'undefined') return;
+    window.removeEventListener('deviceorientation', this.handleOrientation, true);
+    window.removeEventListener(
+      'deviceorientationabsolute',
+      this.handleOrientation,
+      true,
+    );
+    window.removeEventListener('devicemotion', this.handleDeviceMotion, true);
+    this.tiltListening = false;
+  }
+
+  private handleOrientation = (e: Event): void => {
+    const oe = e as DeviceOrientationEvent;
+    const angle = getScreenAngle();
+
+    let rawVal: number | null = null;
+    if (angle === 90) {
+      rawVal = typeof oe.beta === 'number' && Number.isFinite(oe.beta) ? oe.beta : null;
+    } else if (angle === 270) {
+      rawVal = typeof oe.beta === 'number' && Number.isFinite(oe.beta) ? -oe.beta : null;
+    } else if (angle === 180) {
+      rawVal = typeof oe.gamma === 'number' && Number.isFinite(oe.gamma) ? -oe.gamma : null;
+    } else {
+      rawVal = typeof oe.gamma === 'number' && Number.isFinite(oe.gamma) ? oe.gamma : null;
+    }
+
+    // Ignore null readings (common on accelerometer-only Android Chrome phones)
+    if (rawVal === null) return;
+
+    this.orientationActive = true;
+    this.activeTiltSource = 'orientation';
+    this.applyTiltDeg(rawVal);
+  };
+
+  private handleDeviceMotion = (e: DeviceMotionEvent): void => {
+    // Prefer gyroscope-backed DeviceOrientation whenever valid readings are arriving
+    if (this.orientationActive) return;
+
+    const acc = e.accelerationIncludingGravity;
+    if (!acc) return;
+    const ax = typeof acc.x === 'number' && Number.isFinite(acc.x) ? acc.x : null;
+    const ay = typeof acc.y === 'number' && Number.isFinite(acc.y) ? acc.y : null;
+    if (ax === null || ay === null) return;
+
+    const angle = getScreenAngle();
+    let tiltRatio = 0;
+    if (angle === 90) {
+      tiltRatio = ay / GRAVITY;
+    } else if (angle === 270) {
+      tiltRatio = -ay / GRAVITY;
+    } else if (angle === 180) {
+      tiltRatio = ax / GRAVITY;
+    } else {
+      // Portrait: tilting right yields negative X gravity on Android/iOS
+      tiltRatio = -ax / GRAVITY;
+    }
+
+    const rawDeg = (Math.asin(clamp(tiltRatio, -1, 1)) * 180) / Math.PI;
+    this.motionActive = true;
+    this.activeTiltSource = 'motion';
+    this.applyTiltDeg(rawDeg);
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {

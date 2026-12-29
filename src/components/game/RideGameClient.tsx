@@ -77,6 +77,8 @@ const INITIAL_SNAPSHOT: GameSnapshot = {
   cameraMode: 'chase',
   controlMode: 'keyboard',
   tiltAngleDeg: 0,
+  tiltSensorActive: false,
+  tiltSource: 'none',
   maxSpeedKmh: 0,
   nextLandmarkLabel: null,
   nextLandmarkDistance: null,
@@ -150,6 +152,7 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
   const [showSettings, setShowSettings] = useState(false);
   const [tiltSupported, setTiltSupported] = useState(false);
   const [tiltNotice, setTiltNotice] = useState<string | null>(null);
+  const [tiltNoSensorData, setTiltNoSensorData] = useState(false);
   const [bestRun, setBestRun] = useState<LocalRun | null>(null);
   const [lastResult, setLastResult] = useState<LocalRun | null>(null);
   const [serverSyncMessage, setServerSyncMessage] = useState<string | null>(null);
@@ -437,17 +440,43 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
 
   const handleControlModeChange = async (next: ControlMode) => {
     setTiltNotice(null);
+    setTiltNoSensorData(false);
     if (next === 'tilt') {
+      const support = detectTiltSupport();
+      if (!support.secureContext) {
+        setTiltNotice('Tilt steering requires HTTPS. Open the site over HTTPS or use Touch controls.');
+        return;
+      }
       const perm = await requestTiltPermission();
       if (perm !== 'granted') {
         setTiltNotice('Tilt is unavailable or denied on this device. Touch pads remain ready.');
         return;
       }
+      // Clear any stale saved calibration offset when freshly enabling tilt
+      saveTiltCalibration(0);
     }
     setControlMode(next);
     saveControlMode(next);
     engineRef.current?.setControlMode(next);
   };
+
+  // Detect devices/browsers where tilt API exists but emits no sensor events (e.g. blocked by Chrome settings)
+  useEffect(() => {
+    if (controlMode !== 'tilt' || snapshot.phase !== 'playing') {
+      setTiltNoSensorData(false);
+      return;
+    }
+    if (snapshot.tiltSensorActive) {
+      setTiltNoSensorData(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (!snapshot.tiltSensorActive) {
+        setTiltNoSensorData(true);
+      }
+    }, 1800);
+    return () => clearTimeout(timer);
+  }, [controlMode, snapshot.phase, snapshot.tiltSensorActive]);
 
   const handleMuteToggle = () => {
     const next = !muted;
@@ -744,8 +773,50 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
                         </button>
                       </>
                     ) : (
-                      <div className="rounded-xl border border-amber-400/40 bg-slate-950/75 px-3 py-2 text-xs text-amber-200 backdrop-blur-md">
-                        Tilt: {snapshot.tiltAngleDeg.toFixed(1)}°
+                      <div className="flex flex-col gap-1.5 rounded-xl border border-amber-400/45 bg-slate-950/80 px-3 py-2 text-xs text-amber-200 backdrop-blur-md">
+                        <div className="flex items-center gap-2">
+                          <span className="font-[family-name:var(--font-jetbrains-mono)]">
+                            {snapshot.tiltSensorActive
+                              ? `${snapshot.tiltAngleDeg >= 0 ? '+' : ''}${snapshot.tiltAngleDeg.toFixed(0)}°`
+                              : 'Waiting…'}
+                          </span>
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] uppercase text-amber-200">
+                            {snapshot.tiltSource === 'orientation'
+                              ? 'gyro'
+                              : snapshot.tiltSource === 'motion'
+                                ? 'accel'
+                                : 'sensor'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleCalibrateTilt}
+                            aria-label="Zero tilt calibration"
+                            className="rounded border border-amber-400/40 px-1.5 py-0.5 text-[10px] font-semibold text-amber-100 active:bg-amber-400 active:text-slate-950"
+                          >
+                            Zero
+                          </button>
+                        </div>
+
+                        {/* Live tilt balance bar */}
+                        <div className="relative h-1.5 w-28 overflow-hidden rounded-full bg-slate-800">
+                          <div className="absolute left-1/2 top-0 h-full w-px bg-slate-500" />
+                          <div
+                            className="absolute top-0 h-full w-2.5 -translate-x-1/2 rounded-full bg-emerald-400 transition-transform duration-75"
+                            style={{
+                              left: `${Math.max(8, Math.min(92, 50 + (snapshot.tiltAngleDeg / 22) * 42))}%`,
+                            }}
+                          />
+                        </div>
+
+                        {tiltNoSensorData && (
+                          <button
+                            type="button"
+                            onClick={() => void handleControlModeChange('touch')}
+                            className="rounded-md bg-emerald-500/20 px-2 py-1 text-left text-[10px] font-semibold text-emerald-300"
+                          >
+                            No sensor data — tap for Touch
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
