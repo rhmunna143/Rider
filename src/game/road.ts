@@ -328,8 +328,13 @@ function buildRibbonGeometry(
   const pR = new THREE.Vector3();
 
   let row = 0;
-  for (let d = startM; d <= endM + 0.001; d += step) {
-    const dist = Math.min(endM, d);
+  const distances: number[] = [];
+  for (let d = startM; d < endM - 0.001; d += step) {
+    distances.push(d);
+  }
+  distances.push(endM); // ALWAYS emit the exact end seam vertex so chunks never leave gaps!
+
+  for (const dist of distances) {
     spline.sampleInto(dist, sample);
     pL.copy(sample.position)
       .addScaledVector(sample.right, leftOff)
@@ -616,7 +621,7 @@ export class RoadStreamer {
     );
     const isRoughStretch = index % 6 === 4;
 
-    // 1. Wide rural Bengal grass verge
+    // 1. Wide rural Bengal grass verge (exact chunk endpoints now guarantee zero gaps)
     const grassGeo = buildRibbonGeometry(
       this.spline,
       startM,

@@ -16,6 +16,10 @@ import {
 import { SiteHeader } from '@/components/common/SiteHeader';
 import { SiteFooter } from '@/components/common/SiteFooter';
 import { FeedbackDialog } from '@/components/feedback/FeedbackDialog';
+import {
+  HeroVideoPreview,
+  ScreenshotGallery,
+} from '@/components/landing/MediaShowcase';
 import { TRACK_CARDS } from '@/game/tracks';
 import { strings } from '@/lib/strings';
 
@@ -126,11 +130,13 @@ export default function LandingPage() {
               </dl>
             </div>
 
-            {/* Stylized Highway Route Card Preview */}
-            <div className="lg:col-span-5">
-              <div className="rounded-2xl border border-emerald-500/30 bg-gradient-to-b from-[#13202b] to-[#0c141d] p-6 shadow-2xl shadow-black/50">
+            {/* Live Gameplay Video Preview + Route Highlight */}
+            <div className="space-y-4 lg:col-span-5">
+              <HeroVideoPreview />
+
+              <div className="rounded-2xl border border-slate-800 bg-[#0c141d]/90 p-5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="rounded-full bg-emerald-500/20 px-3 py-1 text-xs font-semibold text-emerald-300">
+                  <span className="rounded-full bg-emerald-500/20 px-3 py-1 text-[11px] font-semibold text-emerald-300">
                     {strings.tracks.playableBadge}
                   </span>
                   <span className="font-[family-name:var(--font-jetbrains-mono)] text-xs text-slate-400">
@@ -138,52 +144,35 @@ export default function LandingPage() {
                   </span>
                 </div>
 
-                <h2 className="mt-4 font-[family-name:var(--font-space-grotesk)] text-2xl font-bold text-white">
+                <h2 className="mt-3 font-[family-name:var(--font-space-grotesk)] text-xl font-bold text-white">
                   {playableTrack?.name}
                 </h2>
-                <p className="mt-1.5 text-sm text-slate-300">
-                  {playableTrack?.description}
-                </p>
-
-                {/* Route milestone timeline */}
-                <ol className="mt-6 space-y-2.5 border-l-2 border-emerald-500/40 pl-4 text-sm">
+                <ol className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs text-slate-300">
                   {[
                     { km: '0.0', label: 'Kushtia Gate' },
                     { km: '1.5', label: 'Mirpur' },
                     { km: '2.9', label: 'Amla Bazar' },
                     { km: '4.2', label: 'Khalishakundi' },
                     { km: '5.6', label: 'Bamundi' },
-                    { km: '7.1', label: 'Gangni' },
-                    { km: '8.5', label: 'Amjhupi' },
-                    { km: '10.0', label: 'Meherpur Finish Gate' },
-                  ].map((stop, idx, arr) => (
-                    <li key={stop.label} className="relative flex items-center justify-between gap-3">
-                      <span
-                        className={`absolute -left-[22px] h-3 w-3 rounded-full border-2 border-[#0e1721] ${
-                          idx === 0 || idx === arr.length - 1
-                            ? 'bg-emerald-400'
-                            : 'bg-amber-400'
-                        }`}
-                      />
-                      <span className="text-slate-200">{stop.label}</span>
-                      <span className="font-[family-name:var(--font-jetbrains-mono)] text-xs text-slate-400">
-                        KM {stop.km}
+                    { km: '7.0', label: 'Gangni' },
+                    { km: '8.3', label: 'Amjhupi' },
+                    { km: '10.0', label: 'Meherpur' },
+                  ].map((stop) => (
+                    <li key={stop.label} className="flex items-center justify-between gap-2">
+                      <span className="truncate">{stop.label}</span>
+                      <span className="font-[family-name:var(--font-jetbrains-mono)] text-[10px] text-emerald-400">
+                        {stop.km}
                       </span>
                     </li>
                   ))}
                 </ol>
-
-                <Link
-                  href="/play"
-                  className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-bold text-slate-950 transition hover:bg-emerald-400"
-                >
-                  Start Journey
-                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                </Link>
               </div>
             </div>
           </div>
         </section>
+
+        {/* In-Game Screenshots Gallery */}
+        <ScreenshotGallery />
 
         {/* Cloud Save Encouragement Band */}
         <section className="mx-auto max-w-7xl px-4 pt-12 sm:px-6">

@@ -153,34 +153,35 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
   const [bestRun, setBestRun] = useState<LocalRun | null>(null);
   const [lastResult, setLastResult] = useState<LocalRun | null>(null);
   const [serverSyncMessage, setServerSyncMessage] = useState<string | null>(null);
+  const [authLoaded, setAuthLoaded] = useState(false);
   const [isSignedInUser, setIsSignedInUser] = useState(false);
   const [showGuestSavePrompt, setShowGuestSavePrompt] = useState(false);
   const guestPromptShownRef = useRef(false);
 
-  // Detect signed-in user once on mount when auth + DB are configured
-  useEffect(() => {
-    if (!authEnabled) return;
-    fetch('/api/profile')
-      .then((res) => {
-        if (res.ok) setIsSignedInUser(true);
-      })
-      .catch(() => {
-        // Guest session
-      });
-  }, [authEnabled]);
+  const handleAuthState = useCallback(
+    (state: { loaded: boolean; signedIn: boolean }) => {
+      setAuthLoaded(state.loaded);
+      setIsSignedInUser(state.signedIn);
+      if (state.signedIn) {
+        setShowGuestSavePrompt(false);
+      }
+    },
+    [],
+  );
 
-  // Show "Login/signup to save score." once after riding past 1.2 km as a guest
+  // Show "Login/signup to save score." ONLY after auth is loaded and confirmed signed-out (guest)
   useEffect(() => {
     if (
-      snapshot.phase === 'playing' &&
+      authLoaded &&
       !isSignedInUser &&
+      snapshot.phase === 'playing' &&
       !guestPromptShownRef.current &&
       snapshot.distanceMeter >= 1200
     ) {
       guestPromptShownRef.current = true;
       setShowGuestSavePrompt(true);
     }
-  }, [snapshot.phase, snapshot.distanceMeter, isSignedInUser]);
+  }, [authLoaded, isSignedInUser, snapshot.phase, snapshot.distanceMeter]);
 
   // Load saved preferences once on client mount
   useEffect(() => {
@@ -496,7 +497,7 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
             <div className="flex items-start justify-between gap-2">
               <div className="pointer-events-auto flex flex-col gap-1.5">
                 {/* Clickable player DP + username badge (links to /profile) */}
-                <PlayerBadge compact />
+                <PlayerBadge compact onAuthState={handleAuthState} />
 
                 <div className="flex flex-col gap-1.5 rounded-2xl border border-slate-700/70 bg-slate-950/75 px-3.5 py-2 backdrop-blur-md">
                   <div className="flex items-baseline gap-3">
@@ -625,7 +626,7 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
 
             {/* Combo / Guest Save Prompt / Checkpoint / Event Banner */}
             <div className="flex flex-col items-center gap-1.5 pt-1">
-              {showGuestSavePrompt && !isSignedInUser && (
+              {showGuestSavePrompt && authLoaded && !isSignedInUser && (
                 <div className="pointer-events-auto flex items-center gap-2.5 rounded-full border border-amber-400/60 bg-slate-950/90 px-4 py-1.5 text-xs font-semibold text-amber-200 shadow-lg backdrop-blur-md">
                   <LogIn className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                   <span>Login/signup to save score.</span>
@@ -825,7 +826,7 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
                 Back
               </Link>
               <div className="flex items-center gap-2">
-                <PlayerBadge compact />
+                <PlayerBadge compact onAuthState={handleAuthState} />
                 <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
                   10 km · Keep Left
                 </span>
@@ -1090,7 +1091,7 @@ export function RideGameClient({ authEnabled = false }: { authEnabled?: boolean 
               </p>
             )}
 
-            {!isSignedInUser && (
+            {authLoaded && !isSignedInUser && (
               <Link
                 href="/sign-in"
                 className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/15 px-4 py-2.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25"

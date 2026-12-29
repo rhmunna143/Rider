@@ -1,11 +1,22 @@
 'use client';
 
+import { useEffect } from 'react';
 import Link from 'next/link';
 import { LogIn, User } from 'lucide-react';
 import { useUser } from '@clerk/nextjs';
 
-function ClerkPlayerBadge({ compact = false }: { compact?: boolean }) {
+function ClerkPlayerBadge({
+  compact = false,
+  onAuthState,
+}: {
+  compact?: boolean;
+  onAuthState?: (state: { loaded: boolean; signedIn: boolean }) => void;
+}) {
   const { isLoaded, isSignedIn, user } = useUser();
+
+  useEffect(() => {
+    onAuthState?.({ loaded: isLoaded, signedIn: Boolean(isSignedIn) });
+  }, [isLoaded, isSignedIn, onAuthState]);
 
   if (!isLoaded) return null;
 
@@ -61,9 +72,21 @@ const hasClerkPublicKey = Boolean(
   process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY?.trim(),
 );
 
-export function PlayerBadge({ compact = false }: { compact?: boolean }) {
+export function PlayerBadge({
+  compact = false,
+  onAuthState,
+}: {
+  compact?: boolean;
+  onAuthState?: (state: { loaded: boolean; signedIn: boolean }) => void;
+}) {
+  useEffect(() => {
+    if (!hasClerkPublicKey) {
+      onAuthState?.({ loaded: true, signedIn: false });
+    }
+  }, [onAuthState]);
+
   if (!hasClerkPublicKey) {
     return null;
   }
-  return <ClerkPlayerBadge compact={compact} />;
+  return <ClerkPlayerBadge compact={compact} onAuthState={onAuthState} />;
 }
