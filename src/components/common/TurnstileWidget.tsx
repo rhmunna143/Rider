@@ -17,6 +17,7 @@ declare global {
           'error-callback'?: () => void;
         },
       ) => string;
+      reset?: (id?: string) => void;
       remove?: (id: string) => void;
     };
   }
@@ -25,10 +26,17 @@ declare global {
 interface TurnstileWidgetProps {
   action: TurnstileAction;
   onToken: (token: string) => void;
+  /** Increment after each submission attempt to reset single-use Turnstile token. */
+  resetKey?: number;
 }
 
-export function TurnstileWidget({ action, onToken }: TurnstileWidgetProps) {
+export function TurnstileWidget({
+  action,
+  onToken,
+  resetKey = 0,
+}: TurnstileWidgetProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const widgetIdRef = useRef<string | null>(null);
   const siteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim();
 
   useEffect(() => {
@@ -37,10 +45,17 @@ export function TurnstileWidget({ action, onToken }: TurnstileWidgetProps) {
       return;
     }
 
-    let widgetId: string | null = null;
     const renderWidget = () => {
       if (!containerRef.current || !window.turnstile) return;
-      widgetId = window.turnstile.render(containerRef.current, {
+      if (widgetIdRef.current && window.turnstile.remove) {
+        try {
+          window.turnstile.remove(widgetIdRef.current);
+        } catch {
+          // ignore
+        }
+        widgetIdRef.current = null;
+      }
+      widgetIdRef.current = window.turnstile.render(containerRef.current, {
         sitekey: siteKey,
         action,
         theme: 'dark',
@@ -58,7 +73,8 @@ export function TurnstileWidget({ action, onToken }: TurnstileWidgetProps) {
       );
       if (!existing) {
         const script = document.createElement('script');
-        script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+        script.src =
+          'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
         script.async = true;
         script.defer = true;
         script.dataset.rideTurnstile = '1';
@@ -70,15 +86,29 @@ export function TurnstileWidget({ action, onToken }: TurnstileWidgetProps) {
     }
 
     return () => {
-      if (widgetId && window.turnstile?.remove) {
+      if (widgetIdRef.current && window.turnstile?.remove) {
         try {
-          window.turnstile.remove(widgetId);
+          window.turnstile.remove(widgetIdRef.current);
         } catch {
           // ignore
         }
+        widgetIdRef.current = null;
       }
     };
   }, [action, onToken, siteKey]);
+
+  // Reset single-use Turnstile token when parent increments resetKey
+  useEffect(() => {
+    if (resetKey === 0) return;
+    onToken('');
+    if (widgetIdRef.current && window.turnstile?.reset) {
+      try {
+        window.turnstile.reset(widgetIdRef.current);
+      } catch {
+        // ignore
+      }
+    }
+  }, [resetKey, onToken]);
 
   if (!siteKey) {
     return (

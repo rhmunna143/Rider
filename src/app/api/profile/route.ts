@@ -102,6 +102,7 @@ export async function PATCH(req: Request) {
       const verification = await verifyTurnstileToken(
         turnstileToken,
         'register_profile',
+        extractEphemeralRateKey(req.headers),
       );
       if (!verification.ok) {
         return NextResponse.json(

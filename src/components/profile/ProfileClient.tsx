@@ -63,6 +63,8 @@ export function ProfileClient({ authEnabled = false }: { authEnabled?: boolean }
   const [cameraPref, setCameraPref] = useState<CameraMode>('chase');
   const [profileToken, setProfileToken] = useState('');
   const [syncToken, setSyncToken] = useState('');
+  const [profileResetKey, setProfileResetKey] = useState(0);
+  const [syncResetKey, setSyncResetKey] = useState(0);
   const [message, setMessage] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -138,6 +140,7 @@ export function ProfileClient({ authEnabled = false }: { authEnabled?: boolean }
       setMessage({ tone: 'err', text: 'Network error while saving profile.' });
     } finally {
       setBusy(false);
+      setProfileResetKey((k) => k + 1);
     }
   };
 
@@ -183,6 +186,7 @@ export function ProfileClient({ authEnabled = false }: { authEnabled?: boolean }
       setMessage({ tone: 'err', text: 'Network error while syncing runs.' });
     } finally {
       setBusy(false);
+      setSyncResetKey((k) => k + 1);
     }
   };
 
@@ -333,6 +337,7 @@ export function ProfileClient({ authEnabled = false }: { authEnabled?: boolean }
               <TurnstileWidget
                 action="register_profile"
                 onToken={handleProfileToken}
+                resetKey={profileResetKey}
               />
             )}
 
@@ -358,7 +363,11 @@ export function ProfileClient({ authEnabled = false }: { authEnabled?: boolean }
                   are deduplicated automatically.
                 </p>
               </div>
-              <TurnstileWidget action="guest_sync" onToken={handleSyncToken} />
+              <TurnstileWidget
+                action="guest_sync"
+                onToken={handleSyncToken}
+                resetKey={syncResetKey}
+              />
               <button
                 type="button"
                 disabled={busy}

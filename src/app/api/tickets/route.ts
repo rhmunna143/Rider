@@ -47,6 +47,7 @@ export async function POST(req: Request) {
   const verification = await verifyTurnstileToken(
     parsed.data.turnstileToken,
     'feedback_submit',
+    rateKey,
   );
   if (!verification.ok) {
     return NextResponse.json(

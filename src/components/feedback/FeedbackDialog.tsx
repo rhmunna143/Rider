@@ -31,6 +31,7 @@ export function FeedbackDialog({
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ticketCode, setTicketCode] = useState<string | null>(null);
@@ -93,6 +94,8 @@ export function FeedbackDialog({
       setError('Network error. Please try again.');
     } finally {
       setSubmitting(false);
+      // Single-use Turnstile token must be reset after every submission attempt
+      setTurnstileResetKey((k) => k + 1);
     }
   };
 
@@ -243,7 +246,11 @@ export function FeedbackDialog({
                 {strings.feedback.diagnosticDisclosure}
               </p>
 
-              <TurnstileWidget action="feedback_submit" onToken={handleToken} />
+              <TurnstileWidget
+                action="feedback_submit"
+                onToken={handleToken}
+                resetKey={turnstileResetKey}
+              />
 
               {error && (
                 <p className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">

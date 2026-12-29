@@ -9,28 +9,37 @@ export interface TurnstileVerification {
   error?: string;
 }
 
-function getExpectedHostname(): string | null {
+function getExpectedHostnames(): Set<string> {
+  const configured = (process.env.TURNSTILE_HOSTNAMES ?? '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+
+  if (configured.length > 0) {
+    return new Set(configured);
+  }
+
   const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim();
-  if (!appUrl) return null;
+  if (!appUrl) return new Set();
   try {
-    return new URL(appUrl).hostname;
+    return new Set([new URL(appUrl).hostname.toLowerCase()]);
   } catch {
-    return null;
+    return new Set();
   }
 }
 
 /**
- * Verifies a Cloudflare Turnstile token server-side, checking success, action,
- * and hostname with a strict timeout.
+ * Canonical server-side Cloudflare Turnstile siteverify check:
+ * validates token length (1..2048), success, exact action match, and
+ * hostname allowlist with a 10s timeout. Never logs secret or token.
  */
 export async function verifyTurnstileToken(
   token: string | undefined | null,
   expectedAction: TurnstileAction,
+  remoteIp?: string | null,
 ): Promise<TurnstileVerification> {
   const secret = process.env.TURNSTILE_SECRET_KEY?.trim();
 
-  // In local development without Turnstile keys, allow explicit dev bypass only
-  // when NODE_ENV !== 'production'. In production, missing secret fails closed (503).
   if (!secret) {
     if (process.env.NODE_ENV !== 'production') {
       return { ok: true, status: 200 };
@@ -42,7 +51,11 @@ export async function verifyTurnstileToken(
     };
   }
 
-  if (!token || typeof token !== 'string' || token.trim().length < 10) {
+  if (
+    typeof token !== 'string' ||
+    token.trim().length === 0 ||
+    token.trim().length > 2048
+  ) {
     return {
       ok: false,
       status: 400,
@@ -50,22 +63,31 @@ export async function verifyTurnstileToken(
     };
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5000);
+  const expectedHostnames = getExpectedHostnames();
+  if (expectedHostnames.size === 0) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Verification hostname allowlist is not configured.',
+    };
+  }
+
+  const body = new URLSearchParams({
+    secret,
+    response: token.trim(),
+  });
+  if (remoteIp && remoteIp !== 'local') {
+    body.set('remoteip', remoteIp);
+  }
 
   try {
-    const body = new URLSearchParams({
-      secret,
-      response: token.trim(),
-    });
-
     const response = await fetch(
       'https://challenges.cloudflare.com/turnstile/v0/siteverify',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body,
-        signal: controller.signal,
+        signal: AbortSignal.timeout(10_000),
       },
     );
 
@@ -81,37 +103,18 @@ export async function verifyTurnstileToken(
       success?: boolean;
       action?: string;
       hostname?: string;
-      'error-codes'?: string[];
     };
 
-    if (!data.success) {
-      return {
-        ok: false,
-        status: 400,
-        error: 'Verification check failed. Please try again.',
-      };
-    }
-
-    if (data.action && data.action !== expectedAction) {
-      return {
-        ok: false,
-        status: 400,
-        error: 'Verification action mismatch.',
-      };
-    }
-
-    const expectedHostname = getExpectedHostname();
     if (
-      expectedHostname &&
-      expectedHostname !== 'localhost' &&
-      expectedHostname !== '127.0.0.1' &&
-      data.hostname &&
-      data.hostname !== expectedHostname
+      !data.success ||
+      data.action !== expectedAction ||
+      !data.hostname ||
+      !expectedHostnames.has(data.hostname.toLowerCase())
     ) {
       return {
         ok: false,
-        status: 400,
-        error: 'Verification hostname mismatch.',
+        status: 403,
+        error: 'Human verification failed. Please retry the check.',
       };
     }
 
@@ -122,7 +125,5 @@ export async function verifyTurnstileToken(
       status: 503,
       error: 'Verification service timed out. Please retry shortly.',
     };
-  } finally {
-    clearTimeout(timeout);
   }
 }

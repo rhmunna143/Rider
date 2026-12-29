@@ -16,7 +16,8 @@ export async function POST(req: Request) {
     );
   }
 
-  const rlKey = `${extractEphemeralRateKey(req.headers)}:${authResult.user.id}`;
+  const ephemeralIp = extractEphemeralRateKey(req.headers);
+  const rlKey = `${ephemeralIp}:${authResult.user.id}`;
   const rl = await checkRateLimit('guest-sync', rlKey, 10, 60_000);
   if (!rl.allowed) {
     return NextResponse.json(
@@ -43,6 +44,7 @@ export async function POST(req: Request) {
   const verification = await verifyTurnstileToken(
     parsed.data.turnstileToken,
     'guest_sync',
+    ephemeralIp,
   );
   if (!verification.ok) {
     return NextResponse.json(
