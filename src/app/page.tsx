@@ -441,18 +441,10 @@ export default function LandingPage() {
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:border-emerald-500/60"
               >
                 <Globe className="h-3.5 w-3.5 text-emerald-400" />
-                munna-dev.web.app
-                <ExternalLink className="h-3 w-3 opacity-60" />
-              </a>
-              <a
-                href={strings.developer.links.site}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:border-emerald-500/60"
-              >
                 rabbihaque.dev
                 <ExternalLink className="h-3 w-3 opacity-60" />
               </a>
+              
               <a
                 href={strings.developer.links.github}
                 target="_blank"
