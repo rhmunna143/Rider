@@ -25,7 +25,7 @@ const jetbrainsMono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: `${strings.app.name} — Kushtia to Meherpur 3D Motorcycle Game`,
+    default: `${strings.app.name} - Kushtia to Meherpur 3D Motorcycle Game`,
     template: `%s | ${strings.app.name}`,
   },
   description: strings.app.description,
